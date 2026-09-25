@@ -24,12 +24,12 @@ public class CsWebSocketSessionManager {
 		adminSessions.put(adminId, session);
 	}
 
-	public void removeUser(Long userId) {
-		userSessions.remove(userId);
+	public void removeUser(Long userId, WebSocketSession session) {
+		userSessions.remove(userId, session);
 	}
 
-	public void removeAdmin(Long adminId) {
-		adminSessions.remove(adminId);
+	public void removeAdmin(Long adminId, WebSocketSession session) {
+		adminSessions.remove(adminId, session);
 	}
 
 	// 发消息给指定用户

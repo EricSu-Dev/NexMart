@@ -1,8 +1,6 @@
 package com.nex.nexmart.service.ai;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nex.nexmart.mapper.CouponUserMapper;
 import com.nex.nexmart.mapper.OrderMapper;
 import com.nex.nexmart.mapper.UserPointsMapper;
@@ -16,7 +14,6 @@ import com.nex.nexmart.model.entity.order.Order;
 import com.nex.nexmart.model.entity.product.Product;
 import com.nex.nexmart.model.entity.seckill.SeckillActivity;
 import lombok.RequiredArgsConstructor;
-import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -35,14 +32,12 @@ public class AiContextService {
 	private final UserPointsMapper userPointsMapper;
 	private final PromotionMapper promotionMapper;
 	private final SeckillActivityMapper seckillActivityMapper;
-	private final ChatClient chatClient;
-	private final ObjectMapper objectMapper;
 
 
 	// 商品查询（按关键词，最多5条）
 	public String queryProduct(String keyword) {
 		if (keyword == null || keyword.isBlank()) {
-			return "";
+			return "请提供商品名称或型号，以便查询实时价格和库存。";
 		}
 		String[] keywords = keyword.split("\\s+");
 		List<Product> products = productMapper.selectList(
@@ -109,7 +104,14 @@ public class AiContextService {
 	}
 
 	// 用户最近10条订单
-	public String queryOrder(Long userId) {
+	public String queryOrder(Long userId, String orderNo) {
+		if (orderNo != null && !orderNo.isBlank()) {
+			Order order = orderMapper.selectOne(new LambdaQueryWrapper<Order>()
+					.eq(Order::getUserId, userId)
+					.eq(Order::getOrderNo, orderNo));
+			if (order == null) return "未找到该订单号对应的本人订单，请核对订单号。";
+			return "您的订单：" + formatOrder(order);
+		}
 		List<Order> orders = orderMapper.selectList(
 				new LambdaQueryWrapper<Order>()
 						.eq(Order::getUserId, userId)
@@ -118,15 +120,16 @@ public class AiContextService {
 		);
 		if (orders.isEmpty()) return "您暂时还没有订单。";
 		StringBuilder sb = new StringBuilder("您最近的订单：\n");
-		Map<Integer, String> statusMap = Map.of(
-				0, "已取消", 1, "待付款", 2, "待发货", 3, "待收货", 4, "已完成"
-		);
-		for (Order o : orders) {
-			sb.append(String.format("- 订单号%s，实付%.2f元，状态：%s\n",
-					o.getOrderNo(), o.getFinalAmount(),
-					statusMap.getOrDefault(o.getStatus(), "未知")));
-		}
+		for (Order o : orders) sb.append("- ").append(formatOrder(o)).append('\n');
 		return sb.toString();
+	}
+
+	private String formatOrder(Order order) {
+		Map<Integer, String> statusMap = Map.of(
+				0, "已取消", 1, "待付款", 2, "待发货", 3, "待收货", 4, "已完成");
+		return String.format("订单号%s，实付%.2f元，状态：%s",
+				order.getOrderNo(), order.getFinalAmount(),
+				statusMap.getOrDefault(order.getStatus(), "未知"));
 	}
 
 	// 用户未使用的优惠券
@@ -150,76 +153,4 @@ public class AiContextService {
 		return String.format("您当前积分余额为%d分，可前往积分商城兑换优惠券。", up.getTotalPoints());
 	}
 
-	public String judgeSearchType(String keyword) {
-		String prompt = String.format("""
-            用户搜索："%s"
-            判断这是在搜索一个商品分类，还是一个具体商品。
-            只返回JSON，不要有任何多余文字：
-            {"type":"category"} 或 {"type":"product"}
-            
-            例如：
-            输入"水果" → {"type":"category"}
-            输入"零食" → {"type":"category"}
-            输入"华为手机" → {"type":"product"}
-            输入"乐事薯片" → {"type":"product"}
-            """, keyword);
-		try {
-			String result = chatClient.prompt()
-					.user(prompt)
-					.call()
-					.content();
-			if (result == null || result.trim().isEmpty()) {
-				throw new RuntimeException("AI 返回内容为空，无法解析 IntentResult");
-			}
-			result = result.replaceAll("```json|```", "").trim();
-			Map<String, String> map = objectMapper.readValue(result, new TypeReference<>() {});
-			return map.getOrDefault("type", "product");
-		} catch (Exception e) {
-			// 解析失败默认走单品搜索
-			return "product";
-		}
-	}
-
-	public List<String> expandKeywords(String keyword) {
-		String prompt = String.format("""
-        用户搜索："%s"
-        请联想与该搜索词相关的商品名称、品牌名、英文名、同义词、以及该品类下常见的具体商品名称。
-        只返回JSON数组，不要有任何多余文字，最多返回8个词。
-        
-        例如：
-        输入"华为手机" → ["华为","HUAWEI","手机","Mate","Nova","P60"]
-        输入"水果" → ["苹果","香蕉","橙子","Apple","葡萄","草莓","芒果","榴莲"]
-        输入"零食" → ["薯片","乐事","可比克","饼干","糖果","坚果","膨化食品","Lay's"]
-        """, keyword);
-		try {
-			String result = chatClient.prompt()
-					.user(prompt)
-					.call()
-					.content();
-			// 安全处理 null 和清理 markdown
-			if (result == null || result.trim().isEmpty()) {
-				throw new RuntimeException("AI 返回内容为空，无法解析 IntentResult");
-			}
-			result = result.replaceAll("```json|```", "").trim();
-			return objectMapper.readValue(result, new TypeReference<>() {});
-		} catch (Exception e) {
-			return List.of(keyword);
-		}
-	}
-
-	public List<Product> searchByExpandedKeywords(List<String> keywords) {
-		return productMapper.selectList(
-				new LambdaQueryWrapper<Product>()
-						.and(w -> {
-							for (String kw : keywords) {
-								w.or(inner -> inner
-										.like(Product::getName, kw)
-										.or()
-										.like(Product::getDescription, kw));
-							}
-						})
-						.eq(Product::getStatus, 1)
-						.last("limit 8")
-		);
-	}
 }

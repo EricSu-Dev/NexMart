@@ -61,6 +61,9 @@ public class CouponUser implements Serializable {
      */
     private Long orderId;
 
+	/** 商品券对应的订单项；订单券为空 */
+	private Long orderItemId;
+
     /**
      * 
      */

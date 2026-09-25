@@ -21,13 +21,13 @@ public interface CsMessageService extends IService<CsMessage> {
 
 	CsSession createSession(Long userId);
 
-	List<CsMessageVO> getMessages(Long sessionId,int readerType);
+	List<CsMessageVO> getMessages(Long sessionId,int readerType, Long userId);
 
 	void closeSession(Long sessionId);
 
 	PageResult<CsOrderCardVO> getOrderCards(long current, long size, Long userId, Integer status, String keyword);
 
-	Integer getUnreadCount(Long sessionId);
+	Integer getUnreadCount(Long sessionId, Long userId);
 
 	//============================管理端===============================
 	// 1. 查所有会话列表（用户端只能看自己的，管理端要看所有人的）

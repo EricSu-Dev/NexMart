@@ -36,9 +36,10 @@ public class CsController {
 	// 拉取历史消息
 	@GetMapping("/session/{sessionId}/history")
 	@Operation(summary = "拉取历史消息")
-	public Result<List<CsMessageVO>> getMessages(@PathVariable Long sessionId) {
+	public Result<List<CsMessageVO>> getMessages(@PathVariable Long sessionId,
+			@AuthenticationPrincipal SecurityUserDetails userDetails) {
 		//1代表用户，2代表客服
-		return Result.success(csMessageService.getMessages(sessionId,1));
+		return Result.success(csMessageService.getMessages(sessionId,1,userDetails.getUser().getId()));
 	}
 
 	@GetMapping("/session/orderCards")
@@ -56,8 +57,9 @@ public class CsController {
 
 	@GetMapping("/unreadCount")
 	@Operation(summary = "获取未读消息数")
-	public Result<Integer> getUnreadCount(@RequestParam Long sessionId) {
+	public Result<Integer> getUnreadCount(@RequestParam Long sessionId,
+			@AuthenticationPrincipal SecurityUserDetails userDetails) {
 		log.info("获取未读消息数 sessionId={}", sessionId);
-		return Result.success(csMessageService.getUnreadCount(sessionId));
+		return Result.success(csMessageService.getUnreadCount(sessionId,userDetails.getUser().getId()));
 	}
 }

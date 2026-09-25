@@ -285,16 +285,24 @@ public class PaymentServiceImpl extends ServiceImpl<PaymentMapper, Payment> impl
 
 		// 查询原订单获取订单号
 		Order order = orderMapper.selectOne(new LambdaQueryWrapper<Order>().eq(Order::getId, one.getOrderId()));
-		Payment payment = lambdaQuery()
-				.eq(Payment::getOrderId, order.getId())
-				.eq(Payment::getStatus, 1)  // 只取已支付的
-				.one();
+		if (order == null) throw new BusinessException("原订单不存在");
+		Payment payment = baseMapper.selectForUpdateByOrderId(order.getId());
+		if (payment == null || payment.getStatus() != 1) {
+			throw new BusinessException("原支付记录不可退款");
+		}
+		BigDecimal alreadyRefunded = payment.getRefundedAmount() == null
+				? BigDecimal.ZERO : payment.getRefundedAmount();
+		BigDecimal refundAmount = one.getActualRefundAmount();
+		if (refundAmount == null || refundAmount.signum() <= 0
+				|| alreadyRefunded.add(refundAmount).compareTo(payment.getAmount()) > 0) {
+			throw new BusinessException("退款金额超过剩余可退金额");
+		}
 		try {
 			AlipayTradeRefundRequest request = new AlipayTradeRefundRequest();
 			AlipayTradeRefundModel model = new AlipayTradeRefundModel();
 
 			model.setOutTradeNo(payment.getOrderNo());                           // 原支付订单号
-			model.setRefundAmount(one.getActualRefundAmount().toString());     // 实际退款金额
+			model.setRefundAmount(refundAmount.toPlainString());               // 实际退款金额
 			model.setRefundReason(one.getReason());                            // 退款原因
 			model.setOutRequestNo(one.getId().toString());                     // 退款请求号，唯一
 
@@ -305,10 +313,13 @@ public class PaymentServiceImpl extends ServiceImpl<PaymentMapper, Payment> impl
 				// 退款成功，更新状态为已退款
 				one.setStatus(ReturnOrderStatusConstant.REFUNDED);
 				returnOrderMapper.updateById(one);
-				//更新支付记录
+				// 分笔退款时保留已支付状态，直到累计退款达到实付金额
+				BigDecimal newRefundedAmount = alreadyRefunded.add(refundAmount);
+				boolean fullyRefunded = newRefundedAmount.compareTo(payment.getAmount()) == 0;
 				lambdaUpdate()
 						.eq(Payment::getId, payment.getId())
-						.set(Payment::getStatus, 2)
+						.set(Payment::getRefundedAmount, newRefundedAmount)
+						.set(Payment::getStatus, fullyRefunded ? 2 : 1)
 						.update();
 				// 回滚销量
 				OrderItem orderItem = orderItemService.getById(one.getOrderItemId());
@@ -317,14 +328,27 @@ public class PaymentServiceImpl extends ServiceImpl<PaymentMapper, Payment> impl
 						.setSql("sales = sales - " + orderItem.getQuantity())
 						.update();
 
-				// 回滚商品券与订单券
+				// 仅返还当前订单项的商品券；旧订单缺少绑定关系，不猜测归属
 				couponUserService.lambdaUpdate()
 								.eq(CouponUser::getOrderId, order.getId())
+								.eq(CouponUser::getOrderItemId, one.getOrderItemId())
+								.eq(CouponUser::getCouponType, 1)
 								.eq(CouponUser::getStatus, 1)
 								.set(CouponUser::getStatus, 0)
 								.set(CouponUser::getUsedAt, null)
 								.set(CouponUser::getOrderId, null)
+								.set(CouponUser::getOrderItemId, null)
 								.update();
+				if (fullyRefunded) {
+					couponUserService.lambdaUpdate()
+							.eq(CouponUser::getOrderId, order.getId())
+							.eq(CouponUser::getStatus, 1)
+							.set(CouponUser::getStatus, 0)
+							.set(CouponUser::getUsedAt, null)
+							.set(CouponUser::getOrderId, null)
+							.set(CouponUser::getOrderItemId, null)
+							.update();
+				}
 			} else {
 				// 退款失败
 				throw new BusinessException("退款失败：" + response.getSubMsg());

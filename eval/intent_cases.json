@@ -1,0 +1,12 @@
+[
+  {"question":"我的订单现在是什么状态？","history":[],"intents":["query_order"],"knowledgeNeeded":false},
+  {"question":"那第二笔呢？","history":["用户：我的订单呢？","助手：第一笔待付款，第二笔待收货。"],"intents":["query_order"],"knowledgeNeeded":false},
+  {"question":"订单号123456789现在是什么状态？","history":[],"intents":["query_order"],"orderNo":"123456789","knowledgeNeeded":false},
+  {"question":"我的优惠券还有几张、积分还剩多少？","history":[],"intents":["query_coupon","query_points"],"knowledgeNeeded":false},
+  {"question":"订单取消以后优惠券会退吗？","history":[],"intents":[],"knowledgeNeeded":true},
+  {"question":"订单多久不付款会自动取消？","history":[],"intents":[],"knowledgeNeeded":true},
+  {"question":"想买华为手机，现在有货吗？","history":[],"intents":["query_product"],"keywordRequired":true,"knowledgeNeeded":false},
+  {"question":"积分商城的券怎么兑换？","history":[],"intents":[],"knowledgeNeeded":true},
+  {"question":"现在有哪些秒杀活动？","history":[],"intents":["query_seckill"],"knowledgeNeeded":false},
+  {"question":"我这笔订单能退吗？","history":[],"intents":["query_order"],"knowledgeNeeded":true}
+]

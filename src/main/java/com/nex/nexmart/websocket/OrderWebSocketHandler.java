@@ -1,6 +1,7 @@
 package com.nex.nexmart.websocket;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import com.nex.nexmart.security.WebSocketTicketInterceptor;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.WebSocketSession;
@@ -15,6 +16,10 @@ public class OrderWebSocketHandler extends TextWebSocketHandler {
 
 	@Override
 	public void afterConnectionEstablished(WebSocketSession session) {
+		if (!Boolean.TRUE.equals(session.getAttributes().get(WebSocketTicketInterceptor.IS_ADMIN))) {
+			try { session.close(CloseStatus.POLICY_VIOLATION); } catch (java.io.IOException ignored) { }
+			return;
+		}
 		sessionManager.add(session.getId(), session);
 		System.out.println("管理端连接：" + session.getId());
 	}

@@ -1,6 +1,7 @@
 package com.nex.nexmart.websocket;
 
 import com.nex.nexmart.common.constant.UserRoleConstants;
+import com.nex.nexmart.security.WebSocketTicketInterceptor;
 import com.nex.nexmart.service.intf.cs.CsMessageService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -43,30 +44,21 @@ public class CsWebSocketHandler extends TextWebSocketHandler {
 		Long userId = getUserId(session);
 		String role = getRole(session);
 		if (role.equals(UserRoleConstants.STRING_ROLE_ADMIN) || role.equals(UserRoleConstants.STRING_ROLE_BOSS)) {
-			sessionManager.removeAdmin(userId);
+			sessionManager.removeAdmin(userId, session);
 		} else {
-			sessionManager.removeUser(userId);
+			sessionManager.removeUser(userId, session);
 		}
 	}
 
 
-	// 从 URL 参数取 userId，如 /ws/cs?userId=1&isAdmin=false
+	// 握手验证后写入的身份信息，不能从客户端 URL 参数读取。
 	private Long getUserId(WebSocketSession session) {
-		String query = session.getUri().getQuery(); // "userId=1&isAdmin=false"
-		return Long.parseLong(extractParam(query, "userId"));
+		return (Long) session.getAttributes().get(WebSocketTicketInterceptor.USER_ID);
 	}
 
-	//  从 URL 参数取getRole
+	// 角色同样来自服务器验证的握手属性。
 	private String getRole(WebSocketSession session) {
-		String query = session.getUri().getQuery();
-		return extractParam(query, "role");
-	}
-
-	private String extractParam(String query, String key) {
-		for (String param : query.split("&")) {
-			String[] kv = param.split("=");
-			if (kv[0].equals(key)) return kv[1];
-		}
-		return null;
+		return Boolean.TRUE.equals(session.getAttributes().get(WebSocketTicketInterceptor.IS_ADMIN))
+				? UserRoleConstants.STRING_ROLE_ADMIN : UserRoleConstants.STRING_ROLE_USER;
 	}
 }

@@ -155,6 +155,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
 		// 组装订单项
 		List<OrderItem> orderItems = new ArrayList<>();
+		Map<Long, OrderItem> orderItemByCartItemId = new HashMap<>();
 		final Map<Long, CouponUser> finalCouponUserMap = couponUserMap;
 		final Map<Long, String> finalCouponNameMap = couponNameMap;
 		for (CartItem cartItem : cartItems) {
@@ -190,6 +191,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 				}
 			}
 			orderItems.add(item);
+			orderItemByCartItemId.put(cartItem.getId(), item);
 		}
 
 		// 生成订单号
@@ -211,6 +213,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 		save(order);
 		//把order存入数据库后把orderId回填到item里面
 		orderItems.forEach(item -> item.setOrderId(order.getId()));
+		orderItemService.saveBatch(orderItems);
 
 		LocalDateTime now = LocalDateTime.now();
 		// 核销订单券：必须属于当前用户、未使用、未过期且类型正确
@@ -251,6 +254,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 						.set(CouponUser::getStatus, 1)
 						.set(CouponUser::getUsedAt, now)
 						.set(CouponUser::getOrderId, order.getId())
+						.set(CouponUser::getOrderItemId, orderItemByCartItemId.get(cartItemId).getId())
 						.update();
 				if (!updated) {
 					throw new BusinessException("商品优惠券不可用或已被使用");
@@ -258,8 +262,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 			}
 		}
 
-		//批量保存订单项
-		orderItemService.saveBatch(orderItems);
 		//清理购物车
 		cartItemService.removeByIds(dto.getCartItemIds());
 
@@ -454,6 +456,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 				.set(CouponUser::getStatus, 0)
 				.set(CouponUser::getUsedAt, null)
 				.set(CouponUser::getOrderId, null)
+				.set(CouponUser::getOrderItemId, null)
 				.update();
 
 		// 发送消息给管理员

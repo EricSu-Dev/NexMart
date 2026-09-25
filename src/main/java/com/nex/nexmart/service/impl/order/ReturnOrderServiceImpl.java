@@ -59,10 +59,10 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 			throw new BusinessException("订单项不存在");
 		}
 		// 校验是否在7天退货期限内
-		LocalDateTime deadline = order.getCompleteTime().plusDays(7);
 		if (order.getCompleteTime() == null) {
 			throw new BusinessException("订单完成时间异常，请联系客服");
 		}
+		LocalDateTime deadline = order.getCompleteTime().plusDays(7);
 		if (LocalDateTime.now().isAfter(deadline)) {
 			throw new BusinessException("已超过退货期限(7天)");
 		}
@@ -74,6 +74,9 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 			throw new BusinessException("该商品已申请过退货");
 		}
 
+		if (dto.getExpectedRefundAmount() == null || dto.getExpectedRefundAmount().signum() <= 0) {
+			throw new BusinessException("退款金额必须大于零");
+		}
 		if (dto.getExpectedRefundAmount().compareTo(orderItem.getPrice().multiply(BigDecimal.valueOf(orderItem.getQuantity()))) > 0) {
 			throw new BusinessException("退款金额不能大于商品总价");
 		}
@@ -246,7 +249,7 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 			if (actualRefundAmount == null) {
 				throw new BusinessException("请填写实际退款金额");
 			}
-			if (actualRefundAmount.compareTo(one.getExpectedRefundAmount()) > 0) {
+			if (actualRefundAmount.signum() <= 0 || actualRefundAmount.compareTo(one.getExpectedRefundAmount()) > 0) {
 				throw new BusinessException("退款金额不能超过原退款金额");
 			}
 			one.setActualRefundAmount(actualRefundAmount);
@@ -264,15 +267,20 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 		if (one.getStatus() != ReturnOrderStatusConstant.APPROVED) {
 			throw new BusinessException("退货订单状态错误");
 		}
-		one.setStatus(ReturnOrderStatusConstant.REFUND_PROCESSING);
-		updateById(one);
+		boolean claimed = lambdaUpdate()
+				.eq(ReturnOrder::getId, returnId)
+				.eq(ReturnOrder::getStatus, ReturnOrderStatusConstant.APPROVED)
+				.set(ReturnOrder::getStatus, ReturnOrderStatusConstant.REFUND_PROCESSING)
+				.update();
+		if (!claimed) throw new BusinessException("退货订单状态已变更");
 		// 调用支付宝沙箱进行退款
 		try {
 			paymentService.refund(returnId);
 		} catch (Exception e) {
 			// 退款失败，回退状态让管理员可以重新操作退款
-			one.setStatus(ReturnOrderStatusConstant.APPROVED);
-			updateById(one);
+			lambdaUpdate().eq(ReturnOrder::getId, returnId)
+					.eq(ReturnOrder::getStatus, ReturnOrderStatusConstant.REFUND_PROCESSING)
+					.set(ReturnOrder::getStatus, ReturnOrderStatusConstant.APPROVED).update();
 			throw new BusinessException("退款失败：" + e.getMessage());
 		}
 	}

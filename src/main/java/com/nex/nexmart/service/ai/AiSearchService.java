@@ -10,60 +10,48 @@ import com.nex.nexmart.service.intf.product.ProductService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class AiSearchService {
 
-	private final AiContextService aiContextService;
 	private final CategoryMapper categoryMapper;
 	private final ProductService productService;
 
 	public AiSearchSuggestVO suggest(String keyword) {
-	    // 判断搜索类型
-		String type = aiContextService.judgeSearchType(keyword);
-		List<Product> products;
-		//如果是关键字是分类
-		if ("category".equals(type)) {
-			// 模糊匹配分类
-			List<Category> categories = categoryMapper.selectList(
-					new LambdaQueryWrapper<Category>()
-							.like(Category::getName, keyword)
-			);
-			if (!categories.isEmpty()) {
-				// 匹配到分类，查分类下商品
-				List<Long> categoryIds = categories.stream()
-						.map(Category::getId)
-						.collect(Collectors.toList());
+		String query = keyword == null ? "" : keyword.trim();
+		AiSearchSuggestVO vo = new AiSearchSuggestVO();
+		if (query.isEmpty() || query.length() > 100) {
+			vo.setMessage("请输入有效的搜索词");
+			vo.setProducts(List.of());
+			return vo;
+		}
+
+		// 公开搜索接口使用数据库查询，避免每次输入都调用模型。
+		List<Product> products = productService.lambdaQuery()
+				.eq(Product::getStatus, 1)
+				.and(w -> w.like(Product::getName, query)
+						.or().like(Product::getDescription, query))
+				.orderByDesc(Product::getSales)
+				.last("limit 8")
+				.list();
+		if (products.isEmpty()) {
+			List<Long> categoryIds = categoryMapper.selectList(
+					new LambdaQueryWrapper<Category>().like(Category::getName, query))
+					.stream().map(Category::getId).toList();
+			if (!categoryIds.isEmpty()) {
 				products = productService.lambdaQuery()
-						.in(Product::getCategoryId, categoryIds)
 						.eq(Product::getStatus, 1)
+						.in(Product::getCategoryId, categoryIds)
 						.orderByDesc(Product::getSales)
 						.last("limit 8")
 						.list();
-			} else {
-				// 匹配不到，降级走关键词扩展
-				List<String> expandedKeywords = aiContextService.expandKeywords(keyword);
-				products = aiContextService.searchByExpandedKeywords(expandedKeywords);
 			}
-		} else {
-			// 单品搜索，直接走关键词扩展
-			List<String> expandedKeywords = aiContextService.expandKeywords(keyword);
-			products = aiContextService.searchByExpandedKeywords(expandedKeywords);
 		}
 
-		AiSearchSuggestVO vo = new AiSearchSuggestVO();
-		vo.setMessage(buildMessage(keyword, products));
+		vo.setMessage(products.isEmpty() ? "暂未找到相关商品" : "为您找到以下相关商品");
 		vo.setProducts(products.stream().map(this::toVO).toList());
 		return vo;
-	}
-
-	private String buildMessage(String keyword, List<Product> products) {
-		if (products.isEmpty()) {
-			return "很抱歉，商城暂时没有与\"" + keyword + "\"相关的商品，欢迎浏览其他商品～";
-		}
-		return "未找到\"" + keyword + "\"的精确匹配，为您推荐以下相关商品";
 	}
 
 	private ProductVO toVO(Product p) {

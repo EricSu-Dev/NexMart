@@ -36,6 +36,6 @@ public class CsController {
 	@GetMapping("/message/history")
 	@Operation(summary = "拉取历史消息")
 	public Result<List<CsMessageVO>> getMessages(@RequestParam Long sessionId) {
-		return Result.success(csMessageService.getMessages(sessionId, 2));
+		return Result.success(csMessageService.getMessages(sessionId, 2, null));
 	}
 }

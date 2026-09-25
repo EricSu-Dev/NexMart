@@ -1,9 +1,11 @@
 HELP.md
 target/
+release/
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
 memory/
+/.claude/
 ### STS ###
 .apt_generated
 .classpath
@@ -48,3 +50,9 @@ Thumbs.db
 
 src/main/resources/application-prod.yml
 
+# RAG 评测运行产物
+eval/rag_results.json
+eval/rag_offline_results.json
+eval/answer_review_generated.csv
+eval/intent_results.json
+eval/__pycache__/

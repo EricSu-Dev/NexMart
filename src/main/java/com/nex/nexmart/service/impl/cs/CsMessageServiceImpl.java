@@ -5,7 +5,6 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nex.nexmart.common.PageResult;
-import com.nex.nexmart.common.constant.UserRoleConstants;
 import com.nex.nexmart.exception.BusinessException;
 import com.nex.nexmart.model.dto.CsMessageDTO;
 import com.nex.nexmart.model.entity.cs.CsMessage;
@@ -28,6 +27,7 @@ import com.nex.nexmart.service.intf.order.OrderItemService;
 import com.nex.nexmart.service.intf.order.OrderService;
 import com.nex.nexmart.service.intf.product.ProductService;
 import com.nex.nexmart.websocket.CsWebSocketSessionManager;
+import com.nex.nexmart.security.WebSocketTicketInterceptor;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
@@ -35,7 +35,6 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.WebSocketSession;
 
-import java.net.URI;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -61,25 +60,19 @@ public class CsMessageServiceImpl extends ServiceImpl<CsMessageMapper, CsMessage
 		try {
 			CsMessageDTO dto = objectMapper.readValue(payload, CsMessageDTO.class);
 
-			URI uri = wsSession.getUri();
-			if (uri == null || uri.getQuery() == null) {
+			Long senderId = (Long) wsSession.getAttributes().get(WebSocketTicketInterceptor.USER_ID);
+			if (senderId == null) {
 				wsSession.close(CloseStatus.BAD_DATA);
 				return;
 			}
-			String query = uri.getQuery();
-			if (query == null) {
-				wsSession.close(CloseStatus.BAD_DATA);
-				return;
+			boolean isAdmin = Boolean.TRUE.equals(wsSession.getAttributes().get(WebSocketTicketInterceptor.IS_ADMIN));
+			CsSession currentSession = checkSessionAccess(dto.getSessionId(), isAdmin ? null : senderId);
+			if (Integer.valueOf(4).equals(dto.getType()) && dto.getOrderId() != null) {
+				Order cardOrder = orderService.getById(dto.getOrderId());
+				if (cardOrder == null || !currentSession.getUserId().equals(cardOrder.getUserId())) {
+					throw new BusinessException("订单卡片不存在");
+				}
 			}
-
-			String userIdStr = extractParam(query, "userId");
-			if (userIdStr == null) {
-				wsSession.close(CloseStatus.BAD_DATA);
-				return;
-			}
-			Long senderId = Long.parseLong(userIdStr);
-			String role = extractParam(query, "role");
-			boolean isAdmin = UserRoleConstants.STRING_ROLE_ADMIN.equals(role) || UserRoleConstants.STRING_ROLE_BOSS.equals(role);
 
 			// 心跳标记已读，标记后直接返回
 			if ("READ_ACK".equals(dto.getAction())) {
@@ -132,7 +125,8 @@ public class CsMessageServiceImpl extends ServiceImpl<CsMessageMapper, CsMessage
 	}
 
 	//  拉取历史消息
-	public List<CsMessageVO> getMessages(Long sessionId, int readerType) {
+	public List<CsMessageVO> getMessages(Long sessionId, int readerType, Long userId) {
+		checkSessionAccess(sessionId, userId);
 
 		// 拉消息的同时标记已读
 		markRead(sessionId, readerType);
@@ -201,7 +195,8 @@ public class CsMessageServiceImpl extends ServiceImpl<CsMessageMapper, CsMessage
 		return PageResult.of(list, page.getTotal(), current, size);
 	}
 
-	public Integer getUnreadCount(Long sessionId) {
+	public Integer getUnreadCount(Long sessionId, Long userId) {
+		checkSessionAccess(sessionId, userId);
 		return lambdaQuery()
 				.eq(CsMessage::getSessionId, sessionId)
 				.eq(CsMessage::getSenderType, 2)  // 管理员发的
@@ -425,22 +420,25 @@ public class CsMessageServiceImpl extends ServiceImpl<CsMessageMapper, CsMessage
 		return result;
 	}
 
-	private String extractParam(String query, String key) {
-		for (String param : query.split("&")) {
-			String[] kv = param.split("=");
-			if (kv[0].equals(key)) return kv[1];
+	private CsSession checkSessionAccess(Long sessionId, Long userId) {
+		CsSession session = sessionId == null ? null : csSessionService.getById(sessionId);
+		if (session == null || (userId != null && !userId.equals(session.getUserId()))) {
+			throw new BusinessException("客服会话不存在");
 		}
-		return null;
+		return session;
 	}
 
 
 	// 批量查每个会话最后一条消息
 	private Map<Long, CsMessage> getLastMessageMap(List<Long> sessionIds) {
-		// 每个 sessionId 取最新一条，用子查询或者 Java 过滤
-		return sessionIds.stream().collect(Collectors.toMap(
-				id -> id,
-				id -> lambdaQuery().eq(CsMessage::getSessionId, id).orderByDesc(CsMessage::getCreatedAt).last("LIMIT 1").one()
-		));
+		Map<Long, CsMessage> lastMessages = new HashMap<>();
+		for (Long id : sessionIds) {
+			CsMessage lastMessage = lambdaQuery().eq(CsMessage::getSessionId, id)
+					.orderByDesc(CsMessage::getCreatedAt).last("LIMIT 1").one();
+			// 新建的会话可能还没有消息；预览保持为空即可。
+			if (lastMessage != null) lastMessages.put(id, lastMessage);
+		}
+		return lastMessages;
 	}
 
 	// 批量查每个会话的未读数（管理员看用户发的未读）

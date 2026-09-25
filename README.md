@@ -46,7 +46,7 @@
 
 **① RabbitMQ 死信队列实现订单超时取消**
 
-订单创建时消息设置 30 分钟 TTL，超时后路由至死信队列触发取消逻辑，回滚库存及优惠券，替代定时任务轮询方案。
+订单创建时消息设置 15 分钟 TTL，超时后路由至死信队列触发取消逻辑，回滚库存及优惠券；另有定时扫描兜底。
 
 **② Redis 多数据结构综合应用**
 
@@ -66,7 +66,7 @@ String 缓存首页商品/轮播图/分类数据、秒杀活动数据、秒杀�
 
 **⑥ Spring AI + DeepSeek 流式 AI 客服与 RAG 知识增强**
 
-集成 Spring AI（OpenAI-compatible 接口）接入 DeepSeek，支持意图识别、策略模式路由业务查询、SSE 流式输出；订单、优惠券、积分、商品库存等实时业务数据通过后端确定性查询，商城规则、购物流程、退款售后、优惠券与秒杀说明通过 RAG 知识召回注入上下文；多轮上下文存储于 Redis，历史记录持久化至 MySQL，搜索无结果时自动降级为 AI 智能推荐。
+集成 Spring AI（OpenAI-compatible 接口）接入 DeepSeek，支持结合最近对话的多意图识别、策略模式路由业务查询、SSE 流式输出；复合问题可同时查询优惠券与积分，指定订单号时只查询当前用户的对应订单。订单、优惠券、积分、商品库存等实时业务数据通过后端确定性查询，商城规则、购物流程、退款售后、优惠券与秒杀说明通过知识库检索注入上下文；纯实时问题不触发规则检索。最近 20 条对话从 MySQL 读取，Redis 用于提问限流。公开的搜索建议使用商品名称、描述和分类的数据库查询，避免未登录请求触发模型调用。
 
 ---
 
@@ -74,7 +74,7 @@ String 缓存首页商品/轮播图/分类数据、秒杀活动数据、秒杀�
 
 **① Order Timeout Cancellation via RabbitMQ Dead-Letter Queue**
 
-Order creation publishes a message with a 30-minute TTL; on expiry it routes to a dead-letter queue, triggers cancellation, and rolls back stock and coupons — replacing polling-based schedulers.
+Order creation publishes a message with a 15-minute TTL; on expiry it routes to a dead-letter queue, triggers cancellation, and rolls back stock and coupons. A scheduled scan provides a fallback.
 
 **② Redis Multi-Structure Application**
 
@@ -94,14 +94,14 @@ Real-time chat between users and support agents via Spring WebSocket, supporting
 
 **⑥ Spring AI + DeepSeek Streaming AI Assistant & RAG Knowledge Enhancement**
 
-Integrated Spring AI (OpenAI-compatible) with DeepSeek for intent recognition, strategy-based business query routing, and SSE streaming output. Real-time business data such as orders, coupons, points, and inventory is queried deterministically by backend services, while store rules, shopping flow, refund policies, coupon rules, and flash-sale instructions are retrieved through a RAG-style knowledge layer and injected into the prompt. Multi-turn context is stored in Redis, history is persisted in MySQL, and search falls back to AI-powered recommendations when no exact results are found.
+Integrated Spring AI (OpenAI-compatible) with DeepSeek for intent recognition, strategy-based business query routing, and SSE streaming output. Real-time business data such as orders, coupons, points, and inventory is queried deterministically by backend services, while store rules and shopping guidance come from the knowledge base. Recent conversation turns are loaded from MySQL, while Redis limits the per-user question rate. Public search suggestions use deterministic product and category queries without calling the model.
 
 ## 📦 功能模块 | Features
 
 ### 用户端 | User Side
 
 **首页**
-轮播图展示、搜索框（含热词推荐，无结果自动降级 AI 推荐）、领券中心、秒杀入口、签到入口、热销商品 / 新品上市 / 为你推荐（支持手动配置或按销量 / 更新时间 / 随机自动排列）
+轮播图展示、搜索框（含热词推荐、商品与分类搜索建议）、领券中心、秒杀入口、签到入口、热销商品 / 新品上市 / 为你推荐（支持手动配置或按销量 / 更新时间 / 随机自动排列）
 
 **商品**
 分类浏览、商品详情（规格选择 / 库存 / 销量）、商品收藏、浏览记录、商品评价（5 星评分 / 点赞 / 二级评论）
@@ -195,9 +195,22 @@ graph TD
 `home_section` 定义模块（热销商品 / 新品上市 / 为你推荐），`home_section_item` 存储模块内商品。支持手动指定商品或按销量 / 更新时间 / 随机自动填充，扩展新模块无需改动代码。
 
 **⑥ 客服双轨独立：`cs_session/cs_message` + `ai_session/ai_message`**
-人工客服与 AI 客服采用独立的会话和消息表，两套体系互不干扰。人工客服侧重实时性（WebSocket + 已读回执），AI 客服侧重上下文管理（Redis 多轮上下文 + MySQL 历史持久化）。
+人工客服与 AI 客服采用独立的会话和消息表，两套体系互不干扰。人工客服侧重实时性（WebSocket + 已读回执），AI 客服从 MySQL 读取最近对话并持久化完整问答。
+
+AI 对话使用已登录用户的 `POST /api/ai/chat`，请求体为 `{ "message": "..." }`（最多 500 字）；响应为 SSE，每个 `data:` 项包含一个 JSON 字符串，成功结束时最后一项为 `"[DONE]"`，生成或保存失败时为 `"[ERROR]"`。Redis 将每位用户限制为每分钟最多提问 10 次；最近 20 条消息直接从 MySQL 读取，一轮问答的两条记录在同一事务中写入。
 
 ---
+## AI 客服规则检索（RAG）
+
+商城通用规则位于 `src/main/resources/rag/nexmart-rules.md`。后端按章节切分，使用阿里百炼 `text-embedding-v4` 生成 1024 维向量，存入 MySQL 的 `ai_rag_chunk` 表。提问时用同一模型生成查询向量，以余弦相似度和词面匹配排序，最多把 3 个规则片段送给 DeepSeek；回复末尾只展示实际引用的规则标题。订单、价格、库存、优惠券、积分等实时信息仍通过原业务服务查数据库。没有向量索引或嵌入服务暂不可用时，回退到原 `ai_knowledge` 关键词检索。当前语料很小，检索时在 Java 中线性比较向量，未依赖独立向量数据库。
+
+1. 在运行后端的环境中设置 `DASHSCOPE_API_KEY`，与 BizOrch、FinPilot 使用同一个阿里百炼嵌入模型；不要把密钥写入仓库。DeepSeek 对话仍使用原有配置。
+2. 已有数据库执行 `src/main/resources/sql/migrations/20260923_ai_rag.sql`；新库导入 `nexmart.sql` 即可。
+3. 启动后端后，以管理员 JWT 调用 `POST /api/admin/ai/rag/reindex`。更新规则文档后需重新调用。`GET /api/admin/ai/rag/status` 可查看索引片段数及嵌入配置状态。重建期间先完成全部远程嵌入，再在数据库事务中替换索引；嵌入失败不会清空旧索引。
+4. 使用 `GET /api/admin/ai/rag/search?query=...` 查看向量检索结果，`GET /api/admin/ai/rag/baseline?query=...` 查看同一文档语料的词面检索结果。
+
+`eval/rag_questions.json` 提供 15 个带预期来源及关键事实的问题。设置 `NEXMART_ADMIN_TOKEN` 环境变量后运行 `python eval/compare_rag.py`，报告两种检索的来源 `hit@3` 和检索片段中的事实覆盖率，并保存逐题结果到 `eval/rag_results.json`。若后端未启动，可安装 `requests`、`PyYAML` 后运行 `python eval/compare_rag_offline.py`，直接调用在线嵌入模型并在内存中复现当前检索排序；加 `--answers` 可用 DeepSeek 生成两组答复供人工核对。该方式不验证数据库集成。这里的 baseline 是对**同一批规则文档**做词面检索，便于隔离向量检索的收益；它不等于历史 `ai_knowledge` 表的线上表现。脚本的事实覆盖率也不是生成答案的正确率。`eval/answer_review.csv` 用于填写改造前后的真实答复，并逐题核验事实、引用是否支持答复、是否误把实时业务数据当静态规则；不能由片段命中率代替。
+
 ## 🚀 快速启动 | Quick Start
 
 ### 环境要求 | Prerequisites
@@ -231,6 +244,8 @@ CREATE DATABASE nexmart_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 然后执行 `src/main/resources/sql/nexmart.sql` 导入表结构与初始数据。
 
+已有数据库升级到当前版本时，不要重新导入初始化脚本；先备份数据库，再执行 `src/main/resources/sql/migrations/20260923_ws_refund_fixes.sql`、`src/main/resources/sql/migrations/20260923_ai_rag.sql` 和一次性的 `src/main/resources/sql/migrations/20260923_ai_session_unique.sql`。最后一个脚本会合并同一用户的重复 AI 会话，并为 `ai_session.user_id` 添加唯一索引。旧数据中 `payment.status=2` 的记录可能包含历史分笔退款，原表没有累计退款金额，需根据支付宝退款记录人工核对后再修正。新建数据库已包含所需字段，无需执行迁移脚本。
+
 > 所有测试账号密码均为 `123456`
 
 ### 3. 修改配置 | Configuration
@@ -239,9 +254,9 @@ CREATE DATABASE nexmart_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 `application.yml`：非敏感配置，已包含在仓库中
 
-`application-local.yml`：敏感配置，不提交到 Git，需本地自行创建
+`application-prod.yml`：当前默认启用的 `prod` 配置，存放本地敏感信息，已被 `.gitignore` 排除；Maven 打包也会排除 `src/main/resources/application-prod.yml`，服务器需提供外置配置或环境变量
 
-在 `src/main/resources/` 目录下创建 `application-local.yml`，填入你自己的配置：
+在 `src/main/resources/` 目录下创建 `application-prod.yml`，填入你自己的配置：
 
 ```yaml
 spring:
@@ -260,6 +275,11 @@ spring:
   ai:
     openai:
       api-key: # 你的 DeepSeek API Key
+
+nexmart:
+  rag:
+    dashscope:
+      api-key: # 你的阿里百炼 API Key，也可设置 DASHSCOPE_API_KEY 环境变量
 
 alipay:
   app-id: # 你的沙箱 AppId

@@ -47,23 +47,21 @@ public class AiKnowledgeService {
 	}
 
 	private int score(AiKnowledge knowledge, String query) {
-		String normalizedQuery = query.toLowerCase();
-		String normalizedContent = String.join(" ",
-				nonNull(knowledge.getTitle()),
-				nonNull(knowledge.getCategory()),
-				nonNull(knowledge.getContent()),
-				nonNull(knowledge.getTags())
-		).toLowerCase();
+		String normalizedQuery = query.toLowerCase().trim();
+		String title = nonNull(knowledge.getTitle()).toLowerCase();
+		String content = nonNull(knowledge.getContent()).toLowerCase();
 		int score = 0;
 		for (String tag : splitTags(knowledge.getTags())) {
-			if (StringUtils.hasText(tag) && normalizedQuery.contains(tag.toLowerCase())) {
+			if (tag.length() >= 2 && normalizedQuery.contains(tag.toLowerCase())) {
 				score += 10;
 			}
 		}
-		for (int i = 0; i < normalizedQuery.length(); i++) {
-			String token = String.valueOf(normalizedQuery.charAt(i));
-			if (StringUtils.hasText(token) && normalizedContent.contains(token)) {
-				score++;
+		for (String token : normalizedQuery.split("[\\s，。！？、,.!?]+")) {
+			if (token.length() < 2) continue;
+			if (title.contains(token)) score += 6;
+			if (content.contains(token)) score += 2;
+			for (String tag : splitTags(knowledge.getTags())) {
+				if (tag.equalsIgnoreCase(token)) score += 5;
 			}
 		}
 		return score;

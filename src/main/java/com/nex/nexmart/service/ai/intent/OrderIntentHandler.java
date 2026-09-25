@@ -18,6 +18,6 @@ public class OrderIntentHandler implements AiIntentHandler {
 
 	@Override
 	public String handle(IntentResult intentResult, Long userId) {
-		return aiContextService.queryOrder(userId);
+		return aiContextService.queryOrder(userId, intentResult.getOrderNo());
 	}
 }

@@ -27,6 +27,9 @@ public class Payment {
     /** 支付金额 */
     private BigDecimal amount;
 
+    /** 已成功退回的累计金额 */
+    private BigDecimal refundedAmount;
+
     /** 支付方式: 1=支付宝 */
     private Integer payType;
 
