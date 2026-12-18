@@ -1,6 +1,7 @@
 package com.nex.nexmart.service.impl.order;
 
 import com.alibaba.fastjson.JSON;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.nex.nexmart.common.constant.*;
@@ -8,6 +9,7 @@ import com.nex.nexmart.config.RabbitMQConfig;
 import com.nex.nexmart.common.PageResult;
 import com.nex.nexmart.exception.BusinessException;
 import com.nex.nexmart.mapper.OrderMapper;
+import com.nex.nexmart.mapper.base.PaymentMapper;
 import com.nex.nexmart.model.dto.order.OrderCreateDTO;
 import com.nex.nexmart.model.dto.order.OrderPreviewDTO;
 import com.nex.nexmart.model.entity.*;
@@ -15,6 +17,7 @@ import com.nex.nexmart.model.entity.coupon.Coupon;
 import com.nex.nexmart.model.entity.coupon.CouponUser;
 import com.nex.nexmart.model.entity.order.Order;
 import com.nex.nexmart.model.entity.order.OrderItem;
+import com.nex.nexmart.model.entity.order.Payment;
 import com.nex.nexmart.model.entity.order.ReturnOrder;
 import com.nex.nexmart.model.entity.product.Product;
 import com.nex.nexmart.model.entity.product.ProductSpec;
@@ -46,8 +49,8 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -69,14 +72,20 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 	private final ReviewService reviewService;
 	private final ProductSpecService productSpecService;
 	private final ReturnOrderService returnOrderService;
+	private final PaymentMapper paymentMapper;
 	private final WebSocketSessionManager sessionManager;
 	private final PromotionService promotionService;
 	private final CouponUserService couponUserService;
 	private final CouponService couponService;
+	private final CheckoutPricingService checkoutPricingService;
 	private final SeckillItemService seckillItemService;
 	private final RabbitTemplate rabbitTemplate;
 	private final RabbitMQConfig rabbitMQConfig;
 	private final RedisTemplate<String, String> redisTemplate;
+	@Autowired
+	private org.springframework.transaction.support.TransactionTemplate transactionTemplate;
+	@org.springframework.beans.factory.annotation.Value("${nexmart.orders.timeout-scan-enabled:true}")
+	private boolean timeoutScanEnabled;
 	private static final String HOME_MANUAL_SECTION_KEY_PREFIX = "NexMart:home:section:manual:";
 	private static final String HOME_AUTO_SECTION_KEY_PREFIX = "NexMart:home:section:auto:";
 
@@ -147,6 +156,15 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 		previewDTO.setOrderUserCouponId(dto.getOrderUserCouponId());
 		previewDTO.setProductCouponMap(productCouponMap);
 		OrderPreviewVO previewVO = preview(userId, previewDTO);
+		if (previewVO.getFinalAmount().signum() <= 0) {
+			BigDecimal productDiscount = previewVO.getProductCouponTotalDiscount();
+			BigDecimal orderDiscount = previewVO.getOrderCouponDiscount();
+			boolean couponApplied = (productDiscount != null && productDiscount.signum() > 0)
+					|| (orderDiscount != null && orderDiscount.signum() > 0);
+			throw new BusinessException(couponApplied
+					? "当前优惠已抵扣全部金额，商城暂不支持零元订单，请取消部分优惠券后重新结算。"
+					: "当前商品金额为零，商城暂不支持零元订单，请调整商品或核对促销后重新结算。");
+		}
 		Map<Long, BigDecimal> productCouponDiscountMap = previewVO.getProductCouponDiscountMap();
 		if (dto.getOrderUserCouponId() != null && !Boolean.TRUE.equals(previewVO.getOrderCouponUsable())) {
 			throw new BusinessException(Optional.ofNullable(previewVO.getOrderCouponUsableReason())
@@ -272,37 +290,48 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
 	// 库存校验 + 数据库扣减
 	private void deductStock(CartItem cartItem, Product product, Map<Long, ProductSpec> specMap) {
-		int quantity = cartItem.getQuantity();
-		if (cartItem.getSpecId() != null) {
-			ProductSpec spec = specMap.get(cartItem.getSpecId());
-			if (spec == null) {
-				throw new BusinessException("Product spec not found");
-			}
-			boolean specUpdated = productSpecService.lambdaUpdate()
-					.eq(ProductSpec::getId, spec.getId())
-					.ge(ProductSpec::getStock, quantity)
-					.setSql("stock = stock - " + quantity)
-					.update();
-			if (!specUpdated) {
-				throw new BusinessException("Product spec stock is not enough");
-			}
+		Long specId = cartItem.getSpecId();
+		if ((specId == null && Objects.equals(product.getHasSpec(), 1))
+				|| (specId != null && Objects.equals(product.getHasSpec(), 0))) {
+			throw new BusinessException("商品规格已变更，请返回购物车重新选择");
 		}
-
+		ProductSpec spec = specId == null ? null : specMap.get(specId);
+		if (specId != null && (spec == null || !Objects.equals(spec.getProductId(), product.getId()))) {
+			throw new BusinessException("商品规格已失效，请返回购物车重新选择");
+		}
+		int quantity = cartItem.getQuantity();
+		// 先锁定并扣减商品行，与删除商品使用相同的锁顺序。
 		boolean productUpdated = productService.lambdaUpdate()
 				.eq(Product::getId, product.getId())
+				.eq(Product::getStatus, ProductStatusConstant.LISTED)
+				.eq(product.getHasSpec() != null, Product::getHasSpec, product.getHasSpec())
 				.ge(Product::getStock, quantity)
 				.setSql("stock = stock - " + quantity)
 				.update();
 		if (!productUpdated) {
-			throw new BusinessException("Product stock is not enough");
+			throw new BusinessException("商品已下架或库存不足");
 		}
-		if (product.getStock() != null && product.getStock() - quantity == 0) {
-			clearHomeSectionAllCache();
-			productService.lambdaUpdate()
-					.eq(Product::getId, product.getId())
-					.eq(Product::getStock, 0)
-					.set(Product::getStatus, 2)
+		if (spec != null) {
+			boolean specUpdated = productSpecService.lambdaUpdate()
+					.eq(ProductSpec::getId, spec.getId())
+					.eq(ProductSpec::getProductId, product.getId())
+					.apply("CAST(spec_name AS BINARY) = CAST({0} AS BINARY)", spec.getSpecName())
+					.ge(ProductSpec::getStock, quantity)
+					.setSql("stock = stock - " + quantity)
 					.update();
+			if (!specUpdated) {
+				throw new BusinessException("商品规格或库存已变化，请刷新后重新结算");
+			}
+		}
+
+		boolean soldOut = productService.lambdaUpdate()
+				.eq(Product::getId, product.getId())
+				.eq(Product::getStatus, ProductStatusConstant.LISTED)
+				.eq(Product::getStock, 0)
+				.set(Product::getStatus, ProductStatusConstant.SOLD_OUT)
+				.update();
+		if (soldOut) {
+			clearHomeSectionAllCache();
 		}
 	}
 
@@ -435,20 +464,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 						.setSql("seckill_stock = seckill_stock + 1")
 						.update();
 			} else {
-				// 普通订单处理product.stock 和 spec.stock
-				productService.lambdaUpdate()
-						.eq(Product::getId, item.getProductId())
-						.setSql("stock = stock + " + item.getQuantity())
-						.update();
-				if (item.getSpecName() != null) {
-					productSpecService.lambdaUpdate()
-							.eq(ProductSpec::getProductId, item.getProductId())
-							.eq(ProductSpec::getSpecName, item.getSpecName())
-							.setSql("stock = stock + " + item.getQuantity())
-							.update();
-				}
+				restoreOrdinaryStock(item);
 			}
 		}
+		clearHomeSectionAllCache();
 		// 回滚商品券与订单券
 		couponUserService.lambdaUpdate()
 				.eq(CouponUser::getOrderId, order.getId())
@@ -471,7 +490,40 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 		return true;
 	}
 
+	private void restoreOrdinaryStock(OrderItem item) {
+		Long productId = item.getProductId();
+		Product product = productService.lambdaQuery().eq(Product::getId, productId).last("FOR UPDATE").one();
+		if (product == null) throw new BusinessException("商品不存在，无法恢复订单库存");
+
+		ProductSpec spec = null;
+		if (Objects.equals(product.getHasSpec(), 1)) {
+			if (item.getSpecName() == null) throw new BusinessException("订单规格已变化，请联系管理员核对库存");
+			List<ProductSpec> matches = productSpecService.lambdaQuery()
+					.eq(ProductSpec::getProductId, productId)
+					.eq(ProductSpec::getSpecName, item.getSpecName())
+					.last("LIMIT 2 FOR UPDATE").list();
+			if (matches.size() != 1) {
+				throw new BusinessException("订单规格已失效或存在重名，请联系管理员核对库存");
+			}
+			spec = matches.getFirst();
+		}
+
+		if (!productService.lambdaUpdate().eq(Product::getId, productId)
+				.setSql("stock = stock + " + item.getQuantity()).update()) {
+			throw new BusinessException("商品库存恢复失败");
+		}
+		if (spec != null && !productSpecService.lambdaUpdate()
+				.eq(ProductSpec::getId, spec.getId()).eq(ProductSpec::getProductId, productId)
+				.setSql("stock = stock + " + item.getQuantity()).update()) {
+			throw new BusinessException("规格库存恢复失败");
+		}
+		productService.lambdaUpdate().eq(Product::getId, productId)
+				.eq(Product::getStatus, ProductStatusConstant.SOLD_OUT).gt(Product::getStock, 0)
+				.set(Product::getStatus, ProductStatusConstant.LISTED).update();
+	}
+
 	@Override
+	@Transactional(rollbackFor = Exception.class)
 	public void confirmReceipt(Long id, Long userId) {
 		Order order = getById(id);
 		if (order == null || !order.getUserId().equals(userId)) {
@@ -482,11 +534,14 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 			throw new BusinessException("只有待收货的订单可以确认收货");
 		}
 
-		lambdaUpdate()
+		boolean confirmed = lambdaUpdate()
 				.eq(Order::getId, id)
+				.eq(Order::getUserId, userId)
+				.eq(Order::getStatus, OrderStatusConstants.PENDING_RECEIPT)
 				.set(Order::getStatus, 4)
 				.set(Order::getCompleteTime, LocalDateTime.now())
 				.update();
+		if (!confirmed) throw new BusinessException("订单状态已变更，请刷新后重试");
 
 		//更新商品销量
 		List<OrderItem> orderItems = orderItemService.lambdaQuery()
@@ -494,18 +549,20 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 				.list();
 		// 按商品单独更新销量，因为每个商品购买数量不同
 		for (OrderItem item : orderItems) {
-			productService.lambdaUpdate()
+			boolean updatedSales = productService.lambdaUpdate()
 					.eq(Product::getId, item.getProductId())
 					.setSql("sales = sales + " + item.getQuantity())
 					.update();
+			if (!updatedSales) throw new BusinessException("商品销量更新失败，请重试");
 		}
 
 		// 更新秒杀商品已售数量
 		if(order.getSeckillItemId()!=null){
-			seckillItemService.lambdaUpdate()
+			boolean updatedSeckill = seckillItemService.lambdaUpdate()
 					.eq(SeckillItem::getId, order.getSeckillItemId())
 					.setSql("sold_count = sold_count + 1")
 					.update();
+			if (!updatedSeckill) throw new BusinessException("秒杀销量更新失败，请重试");
 		}
 
 	}
@@ -613,144 +670,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
 	@Override
 	public OrderPreviewVO preview(Long userId, OrderPreviewDTO dto) {
-		//1.并行查购物车项和订单券
-		CompletableFuture<List<CartItem>> cartFuture = CompletableFuture.supplyAsync(
-				() -> cartItemService.listByIds(dto.getCartItemIds()), executor);
-
-		CompletableFuture<Coupon> orderCouponFuture = dto.getOrderUserCouponId() == null
-				? CompletableFuture.completedFuture(null)
-				: CompletableFuture.supplyAsync(() -> {
-			CouponUser cu = couponUserService.getById(dto.getOrderUserCouponId());
-			if (cu == null || !cu.getUserId().equals(userId)
-					|| cu.getStatus() != 0
-					|| cu.getExpireAt().isBefore(LocalDateTime.now())) return null;
-			Coupon c = couponService.getById(cu.getCouponId());
-			return (c != null && c.getCouponType() == 2) ? c : null;
-		}, executor);
-
-		CompletableFuture.allOf(cartFuture, orderCouponFuture).join();
-		Coupon orderCoupon = orderCouponFuture.join();
-		List<CartItem> cartItems = cartFuture.join();
-
-		Map<Long, CartItem> cartItemMap = cartItems.stream()
-				.collect(Collectors.toMap(CartItem::getId, c -> c));
-
-		//2.查商品和分类
-		List<Long> productIds = cartItems.stream().map(CartItem::getProductId).toList();
-		List<Product> products = productService.listByIds(productIds);
-		Map<Long, Product> productMap = products.stream()
-				.collect(Collectors.toMap(Product::getId, p -> p));
-		List<Long> categoryIds = products.stream().map(Product::getCategoryId).distinct().toList();
-
-		//3.查促销活动
-		List<Promotion> promotionList = promotionService.getActivePromotionList(productIds, categoryIds);
-
-		//4.计算订单的原始总价和活动优惠的价格
-		BigDecimal originalAmount = BigDecimal.ZERO;
-		BigDecimal promotionDiscount = BigDecimal.ZERO;
-		for (CartItem item : cartItems) {
-			Product product = productMap.get(item.getProductId());
-			if (product == null) continue;
-			originalAmount = originalAmount.add(product.getPrice().multiply(BigDecimal.valueOf(item.getQuantity())));
-			Promotion best = promotionService.findBestPromotion(product, promotionList);
-			if (best != null) {
-				BigDecimal discountedPrice = promotionService.calcDiscountedPrice(product.getPrice(),best);
-				if (discountedPrice != null) {
-					promotionDiscount = promotionDiscount.add(
-							product.getPrice().subtract(discountedPrice).multiply(BigDecimal.valueOf(item.getQuantity())));
-				}
-			}
-		}
-		BigDecimal afterPromotion = originalAmount.subtract(promotionDiscount);
-
-		//5.计算商品券优惠
-		BigDecimal productCouponDiscount = BigDecimal.ZERO;
-		Map<Long, BigDecimal> productCouponDiscountMap = new HashMap<>();
-		if (dto.getProductCouponMap() != null && !dto.getProductCouponMap().isEmpty()) {
-			for (Map.Entry<Long, Long> entry : dto.getProductCouponMap().entrySet()) {
-				//查询每个订单项是否使用了商品券
-				CartItem item = cartItemMap.get(entry.getKey());
-				if (item == null) continue;
-				CouponUser cu = couponUserService.getById(entry.getValue());
-				if (cu == null || !cu.getUserId().equals(userId)
-						|| cu.getStatus() != 0
-						|| cu.getExpireAt().isBefore(LocalDateTime.now())) continue;
-				Coupon coupon = couponService.getById(cu.getCouponId());
-				if (coupon == null || coupon.getCouponType() != 1) continue;
-				Product product = productMap.get(item.getProductId());
-				if (product == null) continue;
-
-				// 校验适用范围是否匹配
-				boolean applicable = switch (coupon.getScope()) {
-					case 1 -> true; //全场,可以用
-					case 2 -> product.getCategoryId().equals(coupon.getScopeId());//看分类是否匹配
-					case 3 -> product.getId().equals(coupon.getScopeId());//看商品是否匹配
-					default -> false;
-				};
-				if (!applicable) continue;
-
-				// 计算商品券优惠的价格
-				BigDecimal discount = switch (coupon.getDiscountType()) {
-					case 1 -> product.getPrice().compareTo(coupon.getMinAmount()) >= 0
-							? coupon.getDiscountAmount() : null; //满减
-					case 2 -> product.getPrice().subtract(
-							product.getPrice().multiply(coupon.getDiscountRate())
-									.setScale(2, RoundingMode.HALF_UP));//折扣
-					case 3 -> coupon.getDiscountAmount();//无门槛
-					default -> null;
-				};
-				if (discount == null) continue;
-
-				productCouponDiscount = productCouponDiscount.add(discount);
-				productCouponDiscountMap.put(item.getId(), discount);
-			}
-		}
-		//计算商品券优惠后的价格
-		BigDecimal afterProductCoupon = afterPromotion.subtract(productCouponDiscount);
-
-		//6.组装VO的订单券以外的部分
-		OrderPreviewVO vo = new OrderPreviewVO();
-		vo.setOriginalAmount(originalAmount);
-		vo.setPromotionTotalDiscount(promotionDiscount);
-		vo.setProductCouponTotalDiscount(productCouponDiscount);
-		vo.setProductCouponDiscountMap(productCouponDiscountMap);
-
-		//7.分情况计算最终价格 并组装VO
-		//(1)如果没有使用订单券
-		if (orderCoupon == null) {
-			vo.setOrderCouponDiscount(null);
-			vo.setOrderCouponUsable(dto.getOrderUserCouponId() == null ? null : false);
-			vo.setOrderCouponUsableReason(dto.getOrderUserCouponId() != null ? "此订单券不存在或已使用或已过期" : null);
-			vo.setFinalAmount(afterProductCoupon.max(BigDecimal.ZERO));
-			return vo;
-		}
-		// (2)如果已经使用了优惠活动,则不能给再使用订单券
-		if (promotionDiscount.compareTo(BigDecimal.ZERO) > 0) {
-			vo.setOrderCouponUsable(false);
-			vo.setOrderCouponUsableReason("此订单券不能与该订单的促销活动叠加使用");
-			vo.setFinalAmount(afterProductCoupon.max(BigDecimal.ZERO));
-			return vo;
-		}
-
-		//(3)如果使用了订单券
-		BigDecimal orderCouponDiscount = switch (orderCoupon.getDiscountType()) {
-			case 2 -> afterProductCoupon.subtract(
-					afterProductCoupon.multiply(orderCoupon.getDiscountRate())
-							.setScale(2, RoundingMode.HALF_UP));
-			case 3 -> orderCoupon.getDiscountAmount();
-			default -> null;
-		};
-		if (orderCouponDiscount == null) {
-			vo.setOrderCouponUsable(false);
-			vo.setFinalAmount(afterProductCoupon.max(BigDecimal.ZERO));
-			return vo;
-		}
-		vo.setOrderCouponDiscount(orderCouponDiscount);
-		vo.setOrderCouponUsable(true);
-		vo.setFinalAmount(afterProductCoupon.subtract(orderCouponDiscount).max(BigDecimal.ZERO));
-
-		//8.返回vo
-		return vo;
+		return checkoutPricingService.preview(userId, dto);
 	}
 
 	private OrderVO convertToVO(Order order) {
@@ -775,10 +695,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 		ReviewAndReturnMap maps = fetchReviewAndReturnMap(itemIds);
 		Map<Long, Review> reviewMap = maps.reviewMap();
 		Map<Long, ReturnOrder> returnMap = maps.returnOrderMap();
+		Map<Long, BigDecimal> refundLimits = OrderRefundAmounts.limits(items, refundPayments(List.of(order)).get(order.getId()));
 
 		// 组装 ItemVO
 		List<OrderItemVO> itemVOs = items.stream()
-				.map(item -> convertToItemVO(item, reviewMap, returnMap))
+				.map(item -> convertToItemVO(item, reviewMap, returnMap, refundLimits))
 				.toList();
 
 		vo.setItems(itemVOs);
@@ -790,15 +711,17 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 	                            Map<Long, List<OrderItem>> itemsGroupByOrderId,
 	                            Map<Long, Review> reviewMap,
 	                            Map<Long, ReturnOrder> returnOrderMap) {
+		Map<Long, Payment> payments = refundPayments(orders);
 		return orders.stream().map(order -> {
 			OrderVO vo = new OrderVO();
 			BeanUtils.copyProperties(order, vo);
 			vo.setStatusDesc(getStatusDesc(order.getStatus()));
 			List<OrderItem> items = itemsGroupByOrderId.getOrDefault(order.getId(), List.of());
+			Map<Long, BigDecimal> refundLimits = OrderRefundAmounts.limits(items, payments.get(order.getId()));
 
 			//组装 ItemVO
 			List<OrderItemVO> orderItemVOs = items.stream()
-					.map(item -> convertToItemVO(item, reviewMap, returnOrderMap))
+					.map(item -> convertToItemVO(item, reviewMap, returnOrderMap, refundLimits))
 					.toList();
 
 			vo.setItems(orderItemVOs);
@@ -809,7 +732,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
 	private OrderItemVO convertToItemVO(OrderItem item,
 	                                    Map<Long, Review> reviewMap,
-	                                    Map<Long, ReturnOrder> returnOrderMap) {
+	                                    Map<Long, ReturnOrder> returnOrderMap,
+	                                    Map<Long, BigDecimal> refundLimits) {
 		OrderItemVO itemVO = new OrderItemVO();
 		BeanUtils.copyProperties(item, itemVO);
 
@@ -820,17 +744,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 				? originalAmount.subtract(item.getPromotionalPrice()
 				.multiply(BigDecimal.valueOf(item.getQuantity())))
 				: BigDecimal.ZERO;
-		BigDecimal coupon = Optional.ofNullable(item.getCouponDiscount())
-				.orElse(BigDecimal.ZERO);
-
 		itemVO.setOriginalAmount(originalAmount);
 		itemVO.setPromotionDiscount(promotionDiscount);
-		itemVO.setFinalAmount(originalAmount.subtract(promotionDiscount).subtract(coupon));
-
-		if (item.getSeckillPrice() != null) {
-			itemVO.setFinalAmount(item.getSeckillPrice()
-					.multiply(BigDecimal.valueOf(item.getQuantity())));
-		}
+		itemVO.setFinalAmount(OrderRefundAmounts.lineAmount(item));
+		itemVO.setMaxRefundAmount(refundLimits.getOrDefault(item.getId(), BigDecimal.ZERO));
 
 		//评论
 		Review review = reviewMap.get(item.getId());
@@ -860,6 +777,24 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 			Map<Long, ReturnOrder> returnOrderMap
 	) {}
 
+	private Map<Long, Payment> refundPayments(List<Order> orders) {
+		List<Long> ids = orders.stream()
+				.filter(order -> Objects.equals(order.getStatus(), OrderStatusConstants.COMPLETED))
+				.map(Order::getId).toList();
+		if (ids.isEmpty()) return Map.of();
+		return paymentMapper.selectList(new LambdaQueryWrapper<Payment>()
+						.select(Payment::getOrderId, Payment::getAmount, Payment::getRefundedAmount, Payment::getStatus)
+						.in(Payment::getOrderId, ids)).stream()
+				.collect(Collectors.toMap(Payment::getOrderId, payment -> payment));
+	}
+
+	static ReturnOrder currentReturn(ReturnOrder first, ReturnOrder second) {
+		boolean firstCanceled = Objects.equals(first.getStatus(), ReturnOrderStatusConstant.CANCELED);
+		boolean secondCanceled = Objects.equals(second.getStatus(), ReturnOrderStatusConstant.CANCELED);
+		if (firstCanceled != secondCanceled) return firstCanceled ? second : first;
+		return first.getId().compareTo(second.getId()) > 0 ? first : second;
+	}
+
 	private ReviewAndReturnMap fetchReviewAndReturnMap(List<Long> itemIds) {
 		// 并行查 review 和 returnOrder
 		CompletableFuture<Map<Long, Review>> reviewFuture = CompletableFuture.supplyAsync(() ->
@@ -873,7 +808,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 						returnOrderService.lambdaQuery()
 								.in(ReturnOrder::getOrderItemId, itemIds).list()
 								.stream()
-								.collect(Collectors.toMap(ReturnOrder::getOrderItemId, r -> r))
+								.collect(Collectors.toMap(ReturnOrder::getOrderItemId, r -> r, OrderServiceImpl::currentReturn))
 				, executor);
 
 		// join()会阻塞当前线程，直到两个Future都完成
@@ -920,6 +855,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 	 */
 	@Scheduled(fixedDelay = 300000)
 	public void scanTimeoutOrders() {
+		if (!timeoutScanEnabled) return;
 		List<Order> timeoutOrders = lambdaQuery()
 				.eq(Order::getStatus, OrderStatusConstants.PENDING_PAYMENT)
 				.lt(Order::getCreatedAt, LocalDateTime.now().minusMinutes(15))
@@ -928,7 +864,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 		log.info("[定时扫描] 发现{}笔超时待付款订单，开始取消", timeoutOrders.size());
 		for (Order order : timeoutOrders) {
 			try {
-				cancelOrderByTimeout(order.getId());
+				transactionTemplate.executeWithoutResult(status -> cancelOrderByTimeout(order.getId()));
 			} catch (Exception e) {
 				log.error("[定时扫描] 超时订单取消失败 orderId={}", order.getId(), e);
 			}

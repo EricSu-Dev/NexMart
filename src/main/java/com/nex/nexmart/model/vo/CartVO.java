@@ -19,6 +19,9 @@ public class CartVO {
     private String coverUrl;
 
     private Integer stock;
+    private Integer productStatus;
+    private Integer specStock;
+    private Boolean specMissing;
     private Integer quantity;
     /** 小计 = price × quantity */
 

@@ -75,21 +75,28 @@ public class CartItemServiceImpl extends ServiceImpl<CartItemMapper, CartItem> i
 			vo.setId(item.getId());
 			vo.setProductId(item.getProductId());
 			vo.setQuantity(item.getQuantity());
-			//规格
-			if (item.getSpecId() != null) {
-				vo.setSpecId(item.getSpecId());
-				ProductSpec spec = specMap.get(item.getSpecId());
-				if(spec != null){
+			Product product = productMap.get(item.getProductId());
+			Long specId = item.getSpecId();
+			if (specId != null) {
+				vo.setSpecId(specId);
+				ProductSpec spec = specMap.get(specId);
+				boolean missing = product == null || !Objects.equals(product.getHasSpec(), 1)
+						|| spec == null || !Objects.equals(spec.getProductId(), item.getProductId());
+				vo.setSpecMissing(missing);
+				if (!missing) {
 					vo.setSpecName(spec.getSpecName());
+					vo.setSpecStock(spec.getStock());
 				}
+			} else {
+				vo.setSpecMissing(product != null && Objects.equals(product.getHasSpec(), 1));
 			}
 
-			Product product = productMap.get(item.getProductId());
 			if (product != null) {
 				vo.setProductName(product.getName());
 				vo.setCoverUrl(product.getCoverUrl());
 				vo.setPrice(product.getPrice());
 				vo.setStock(product.getStock());
+				vo.setProductStatus(product.getStatus());
 				vo.setCategoryId(product.getCategoryId());
 				vo.setSubtotal(product.getPrice().multiply(BigDecimal.valueOf(item.getQuantity())));
 

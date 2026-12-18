@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nex.nexmart.common.PageResult;
+import com.nex.nexmart.common.constant.OrderStatusConstants;
 import com.nex.nexmart.exception.BusinessException;
 import com.nex.nexmart.mapper.OrderMapper;
 import com.nex.nexmart.mapper.base.ReviewMapper;
@@ -54,23 +55,7 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewMapper, Review> impleme
 
 	@Override
 	public void createReview(@Valid ReviewCreateDTO dto, Long userId) {
-		OrderItem orderItem = orderItemService.getById(dto.getOrderItemId());
-		if (orderItem == null) {
-			throw new BusinessException("订单项不存在");
-		}
-		if (!Objects.equals(orderItem.getProductId(), dto.getProductId())) {
-			throw new BusinessException("商品信息不匹配");
-		}
-		Order order = orderMapper.selectById(orderItem.getOrderId());
-		if (order == null || !order.getUserId().equals(userId)) {
-			throw new BusinessException("订单不存在");
-		}
-		if (order.getStatus() != 4) {
-			throw new BusinessException("订单未完成，无法评价");
-		}
-		if (lambdaQuery().eq(Review::getOrderItemId, dto.getOrderItemId()).count() > 0) {
-			throw new BusinessException("该订单项已评价");
-		}
+		requireReviewableOrderItem(dto.getOrderItemId(), dto.getProductId(), userId);
 
 		Review review = new Review();
 		BeanUtils.copyProperties(dto, review);
@@ -87,6 +72,28 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewMapper, Review> impleme
 		}
 
 		save(review);
+	}
+
+	@Override
+	public OrderItem requireReviewableOrderItem(Long orderItemId, Long productId, Long userId) {
+		OrderItem orderItem = orderItemService.getById(orderItemId);
+		if (orderItem == null) {
+			throw new BusinessException("订单项不存在");
+		}
+		Order order = orderMapper.selectById(orderItem.getOrderId());
+		if (order == null || !Objects.equals(order.getUserId(), userId)) {
+			throw new BusinessException("订单不存在");
+		}
+		if (!Objects.equals(orderItem.getProductId(), productId)) {
+			throw new BusinessException("商品信息不匹配");
+		}
+		if (!Objects.equals(order.getStatus(), OrderStatusConstants.COMPLETED)) {
+			throw new BusinessException("订单未完成，无法评价");
+		}
+		if (lambdaQuery().eq(Review::getOrderItemId, orderItemId).exists()) {
+			throw new BusinessException("该订单项已评价");
+		}
+		return orderItem;
 	}
 
 	@Override

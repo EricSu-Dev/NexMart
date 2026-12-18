@@ -44,4 +44,5 @@ public class OrderItemVO {
 
 	private BigDecimal originalAmount;//总价(原价)
 	private BigDecimal finalAmount;//实付金额
+	private BigDecimal maxRefundAmount;
 }

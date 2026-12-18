@@ -22,6 +22,12 @@
         <if test="categoryId != null">
             AND p.category_id = #{categoryId}
         </if>
+        <if test="from != null">
+            AND f.created_at &gt;= #{from}
+        </if>
+        <if test="before != null">
+            AND f.created_at &lt; #{before}
+        </if>
         ORDER BY f.created_at DESC
     </select>
 

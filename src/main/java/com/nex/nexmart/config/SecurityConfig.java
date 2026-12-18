@@ -92,6 +92,7 @@ public class SecurityConfig {
 				            "/api/common/auth/reset-password"  // 重置密码
 		            ).permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/user/reviews/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/user/home/section/public").permitAll()
                 // 管理员/老板 专属接口
                 .requestMatchers("/api/admin/**").hasAnyRole("ADMIN", "BOSS")
                 // 公共接口（需登录）

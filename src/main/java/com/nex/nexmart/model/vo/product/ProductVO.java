@@ -23,6 +23,7 @@ public class ProductVO {
     private String description;
     private BigDecimal price;
     private Integer stock;
+    private Integer originalStock;
     private String coverUrl;
     private Integer status;
     private LocalDateTime createdAt;

@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.service.IService;
 import com.nex.nexmart.model.vo.ExchangeResultVO;
 import com.nex.nexmart.model.vo.checkinPoint.PointsMallItemVO;
 import com.nex.nexmart.model.vo.checkinPoint.PointsMallVO;
+import com.nex.nexmart.model.vo.checkinPoint.PointsRedemptionVO;
 
 import java.util.List;
 
@@ -22,5 +23,6 @@ public interface PointsMallItemService extends IService<PointsMallItem> {
 	void deleteItem(Long id);
 
 	PointsMallVO getUserMall(Long userId);
+	PointsRedemptionVO getRedemptionOptions(Long userId);
 	ExchangeResultVO exchange(Long userId, Long itemId);
 }

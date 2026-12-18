@@ -12,6 +12,7 @@ import com.nex.nexmart.model.entity.seckill.SeckillItem;
 import com.nex.nexmart.model.vo.seckill.SeckillActivityVO;
 import com.nex.nexmart.service.intf.seckill.SeckillActivityService;
 import com.nex.nexmart.mapper.base.SeckillActivityMapper;
+import com.nex.nexmart.mapper.SeckillItemMapper;
 import com.nex.nexmart.service.intf.seckill.SeckillItemService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -37,6 +38,7 @@ public class SeckillActivityServiceImpl extends ServiceImpl<SeckillActivityMappe
 
 	private final SeckillItemService seckillItemService;
 	private final RedisTemplate<String, String> redisTemplate;
+	private final SeckillItemMapper seckillItemMapper;
 	@Override
 	public PageResult<SeckillActivityVO> pageActivity(Integer current, Integer size, Integer status, Integer phase, Integer activityType) {
 		LocalDateTime now = LocalDateTime.now();
@@ -100,6 +102,9 @@ public class SeckillActivityServiceImpl extends ServiceImpl<SeckillActivityMappe
 		boolean isOngoing = !now.isBefore(activity.getStartTime())
 				&& !now.isAfter(activity.getEndTime());
 		if (activity.getStatus() != 2 && isOngoing) throw new BusinessException("进行中且已启用的活动不能删除");
+		if (Objects.equals(activity.getActivityType(), 1) && seckillItemMapper.selectActivityWithReservedStock(id) != null) {
+			throw new BusinessException("该活动仍有预占库存，请先解除商品绑定再删除");
+		}
 		removeById(id);
 		redisTemplate.delete(RedisSeckillConstants.SECKILL_ACTIVITY+activity.getActivityType());
 	}
@@ -164,9 +169,9 @@ public class SeckillActivityServiceImpl extends ServiceImpl<SeckillActivityMappe
 				List<SeckillActivity> activities = lambdaQuery()
 						.eq(SeckillActivity::getStatus, 1)
 						.eq(SeckillActivity::getActivityType, activityType)
-						.apply("(start_time <= {0} AND end_time >= {0})" +
+						.apply("((start_time <= {0} AND end_time >= {0})" +
 										" OR (start_time > {0} AND start_time <= {1})" +
-										" OR (end_time < {0} AND end_time >= {2})",
+										" OR (end_time < {0} AND end_time >= {2}))",
 								now, oneWeekLater, sevenDaysAgo)
 						.orderByAsc(SeckillActivity::getEndTime)
 						.list();

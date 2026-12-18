@@ -1,6 +1,7 @@
 package com.nex.nexmart.service.impl.coupon;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.nex.nexmart.exception.BusinessException;
 import com.nex.nexmart.mapper.base.CartItemMapper;
 import com.nex.nexmart.mapper.base.ProductMapper;
 import com.nex.nexmart.model.entity.CartItem;
@@ -68,7 +69,7 @@ public class CouponUserServiceImpl extends ServiceImpl<CouponUserMapper, CouponU
 						.eq(CouponUser::getCouponId, couponId)
 						.count();
 		if (myCount >= coupon.getPerLimit()) {
-			throw new RuntimeException("已达领取上限");
+			throw new BusinessException("已达领取上限");
 		}
 
 		// 写入领取记录

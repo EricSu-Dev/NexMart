@@ -17,6 +17,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -54,7 +55,13 @@ public class ProductBrowseHistoryServiceImpl extends ServiceImpl<ProductBrowseHi
 
 	@Override
 	public PageResult<BrowseHistoryVO> getHistoryPage(Long userId, int page, int size,String keyword, Long categoryId) {
-		IPage<BrowseHistoryVO> IPage = browseHistoryMapper.selectHistoryPage(new Page<>(page, size), userId, keyword, categoryId);
+		return getHistoryPage(userId, page, size, keyword, categoryId, null, null);
+	}
+
+	@Override
+	public PageResult<BrowseHistoryVO> getHistoryPage(Long userId, int page, int size, String keyword, Long categoryId,
+	                                     LocalDateTime from, LocalDateTime before) {
+		IPage<BrowseHistoryVO> IPage = browseHistoryMapper.selectHistoryPage(new Page<>(page, size), userId, keyword, categoryId, from, before);
 		List<BrowseHistoryVO> browseHistoryVOs = IPage.getRecords();
 		if (!browseHistoryVOs.isEmpty()) {
 			// 批量拿到所有 productId 和 categoryId

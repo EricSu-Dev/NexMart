@@ -7,11 +7,14 @@
     <resultMap id="BaseResultMap" type="com.nex.nexmart.model.entity.ai.AiSession">
             <id property="id" column="id" />
             <result property="userId" column="user_id" />
+            <result property="title" column="title" />
+            <result property="contextType" column="context_type" />
+            <result property="contextId" column="context_id" />
             <result property="createdAt" column="created_at" />
             <result property="updatedAt" column="updated_at" />
     </resultMap>
 
     <sql id="Base_Column_List">
-        id,user_id,created_at,updated_at
+        id,user_id,title,context_type,context_id,created_at,updated_at
     </sql>
 </mapper>

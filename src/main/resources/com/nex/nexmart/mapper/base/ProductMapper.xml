@@ -21,4 +21,109 @@
         id,category_id,name,description,price,stock,
         cover_url,status,created_at,updated_at
     </sql>
+
+    <sql id="promotionPriceRows">
+        FROM (
+            SELECT offers.*,
+                   ROW_NUMBER() OVER (PARTITION BY offers.product_id
+                                      ORDER BY offers.discounted_price, offers.promotion_id) AS price_rank
+            FROM (
+                SELECT item.id AS product_id, activity.id AS promotion_id, activity.name AS promotion_name,
+                       CASE
+                           WHEN activity.id IS NULL THEN NULL
+                           WHEN activity.type = 1 THEN GREATEST(item.price - activity.discount_amount, 0)
+                           ELSE ROUND(item.price * activity.discount_rate, 2)
+                       END AS discounted_price
+                FROM product item
+                LEFT JOIN promotion activity
+                    ON activity.status = 1
+                   AND activity.start_time &lt;= #{search.at}
+                   AND activity.end_time &gt;= #{search.at}
+                   AND item.price &gt;= activity.min_amount
+                   AND ((activity.type = 1 AND activity.discount_amount IS NOT NULL)
+                     OR (activity.type != 1 AND activity.discount_rate IS NOT NULL))
+                   AND (activity.scope = 1
+                     OR (activity.scope = 2 AND activity.scope_id = item.category_id)
+                     OR (activity.scope = 3 AND activity.scope_id = item.id))
+                WHERE item.status = 1
+                <choose>
+                    <when test="!search.keywordPatterns.isEmpty()">
+                        AND
+                        <foreach collection="search.keywordPatterns" item="alternative" open="(" separator=" OR " close=")">
+                            <foreach collection="alternative" item="pattern" open="(" separator=" AND " close=")">
+                                item.name LIKE CONCAT('%', #{pattern}, '%')
+                            </foreach>
+                        </foreach>
+                    </when>
+                    <when test="search.keyword != null">
+                        AND (item.name LIKE CONCAT('%', #{search.keyword}, '%')
+                        <if test="search.includeDescription">
+                            OR item.description LIKE CONCAT('%', #{search.keyword}, '%')
+                        </if>
+                        )
+                    </when>
+                </choose>
+                <if test="search.categoryId != null">
+                    AND item.category_id = #{search.categoryId}
+                </if>
+                <if test="search.inStock">
+                    AND item.stock &gt; 0
+                </if>
+            ) offers
+        ) prices
+        JOIN product p ON p.id = prices.product_id
+    </sql>
+
+    <sql id="promotionPriceBounds">
+        WHERE prices.price_rank = 1
+        <if test="search.minPrice != null">
+            AND COALESCE(prices.discounted_price, p.price) &gt;= #{search.minPrice}
+        </if>
+        <if test="search.maxPrice != null">
+            AND COALESCE(prices.discounted_price, p.price) &lt;= #{search.maxPrice}
+        </if>
+    </sql>
+
+    <select id="countByPromotionPrice" resultType="long">
+        SELECT COUNT(*)
+        <include refid="promotionPriceRows"/>
+        <include refid="promotionPriceBounds"/>
+    </select>
+
+    <select id="selectByPromotionPrice" resultType="com.nex.nexmart.model.vo.product.ProductVO">
+        SELECT p.id, p.category_id, p.name, p.description, p.price, p.stock, p.cover_url,
+               p.status, p.created_at, p.has_spec, p.sales, COALESCE(c.name, '') AS category_name,
+               prices.discounted_price, prices.promotion_name
+        <include refid="promotionPriceRows"/>
+        LEFT JOIN category c ON c.id = p.category_id
+        <include refid="promotionPriceBounds"/>
+        ORDER BY
+        <choose>
+            <when test='search.sortBy == "price"'>COALESCE(prices.discounted_price, p.price)</when>
+            <when test='search.sortBy == "sales"'>p.sales</when>
+            <otherwise>p.updated_at</otherwise>
+        </choose>
+        <choose>
+            <when test="search.ascending">ASC</when>
+            <otherwise>DESC</otherwise>
+        </choose>
+        , p.id ASC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="selectHomePreferenceCandidates" resultType="com.nex.nexmart.model.entity.product.Product">
+        SELECT id, category_id, price, sales
+        FROM (
+            SELECT id, category_id, price, sales,
+                   ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY sales DESC, id DESC) AS category_rank
+            FROM product
+            WHERE status = 1 AND stock &gt; 0
+            AND category_id IN
+            <foreach collection="categoryIds" item="categoryId" open="(" separator="," close=")">#{categoryId}</foreach>
+            <if test="!excluded.isEmpty()">
+                AND id NOT IN
+                <foreach collection="excluded" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </if>
+        ) candidates
+        WHERE category_rank &lt;= #{perCategory}
+    </select>
 </mapper>

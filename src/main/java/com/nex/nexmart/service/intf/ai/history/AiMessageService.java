@@ -11,6 +11,5 @@ import java.util.List;
 *  2026-04-20 19:32:56
 */
 public interface AiMessageService extends IService<AiMessage> {
-	List<AiMessage> getHistoryByUserId(Long userId);
-	void clearHistory(Long userId);
+	List<AiMessage> getHistory(Long userId, Long sessionId);
 }

@@ -1,6 +1,7 @@
 package com.nex.nexmart.service.impl.order;
 
 import com.alibaba.fastjson.JSON;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -9,9 +10,11 @@ import com.nex.nexmart.common.constant.OrderStatusConstants;
 import com.nex.nexmart.common.constant.ReturnOrderStatusConstant;
 import com.nex.nexmart.exception.BusinessException;
 import com.nex.nexmart.mapper.OrderMapper;
+import com.nex.nexmart.mapper.base.PaymentMapper;
 import com.nex.nexmart.model.dto.order.ReturnApplyDTO;
 import com.nex.nexmart.model.entity.order.Order;
 import com.nex.nexmart.model.entity.order.OrderItem;
+import com.nex.nexmart.model.entity.order.Payment;
 import com.nex.nexmart.model.entity.order.ReturnOrder;
 import com.nex.nexmart.model.vo.order.OrderItemVO;
 import com.nex.nexmart.model.vo.order.ReturnOrderDetailVO;
@@ -24,13 +27,15 @@ import com.nex.nexmart.websocket.WebSocketSessionManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Map;
-import java.util.Optional;
 
 /**
 * @author Eric
@@ -44,11 +49,14 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 	private  final PaymentService paymentService;
 	private final OrderItemService orderItemService;
 	private final OrderMapper orderMapper;
+	private final PaymentMapper paymentMapper;
 	private final WebSocketSessionManager sessionManager;
 	@Override
+	@Transactional
 	public void apply(Long id, ReturnApplyDTO dto, Long userId) {
-		Order order = orderMapper.selectById(id);
-		if (order == null || !order.getUserId().equals(userId)) {
+		Order order = orderMapper.selectOne(new LambdaQueryWrapper<Order>()
+				.eq(Order::getId, id).eq(Order::getUserId, userId).last("FOR UPDATE"));
+		if (order == null) {
 			throw new BusinessException("订单不存在");
 		}
 		if (order.getStatus() != OrderStatusConstants.COMPLETED) {
@@ -66,20 +74,18 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 		if (LocalDateTime.now().isAfter(deadline)) {
 			throw new BusinessException("已超过退货期限(7天)");
 		}
-		// 校验该订单项是否已申请过退货
-		long count = lambdaQuery()
+		// 订单行锁让同一订单的并发申请依次检查，已撤销的申请仅保留为历史。
+		boolean alreadyApplied = lambdaQuery()
 				.eq(ReturnOrder::getOrderItemId, dto.getOrderItemId())
-				.count();
-		if (count > 0) {
+				.and(query -> query.ne(ReturnOrder::getStatus, ReturnOrderStatusConstant.CANCELED)
+						.or().isNull(ReturnOrder::getStatus))
+				.exists();
+		if (alreadyApplied) {
 			throw new BusinessException("该商品已申请过退货");
 		}
 
-		if (dto.getExpectedRefundAmount() == null || dto.getExpectedRefundAmount().signum() <= 0) {
-			throw new BusinessException("退款金额必须大于零");
-		}
-		if (dto.getExpectedRefundAmount().compareTo(orderItem.getPrice().multiply(BigDecimal.valueOf(orderItem.getQuantity()))) > 0) {
-			throw new BusinessException("退款金额不能大于商品总价");
-		}
+		Payment payment = paymentMapper.selectForUpdateByOrderId(id);
+		OrderRefundAmounts.requireAmount(dto.getExpectedRefundAmount(), refundLimit(id, orderItem.getId(), payment));
 
 		ReturnOrder returnOrder = ReturnOrder.builder()
 				.orderId(order.getId())
@@ -90,7 +96,7 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 				.status(ReturnOrderStatusConstant.APPLYING)
 				.expectedRefundAmount(dto.getExpectedRefundAmount())
 				.build();
-		save(returnOrder);
+		if (!save(returnOrder)) throw new BusinessException("退款申请保存失败，请重试");
 		// 用户申请退款时
 		DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 		String message = JSON.toJSONString(Map.of(
@@ -99,7 +105,12 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 				"amount", dto.getExpectedRefundAmount(),
 				"time", LocalDateTime.now().format(formatter)
 		));
-		sessionManager.broadcast(message);
+		TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+			@Override
+			public void afterCommit() {
+				sessionManager.broadcast(message);
+			}
+		});
 	}
 
 	@Override
@@ -112,8 +123,10 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 				&& returnOrder.getStatus() != ReturnOrderStatusConstant.APPROVED) {
 			throw new BusinessException("退货订单状态错误");
 		}
-		returnOrder.setStatus(ReturnOrderStatusConstant.CANCELED);
-		updateById(returnOrder);
+		boolean canceled = lambdaUpdate().eq(ReturnOrder::getId, id).eq(ReturnOrder::getUserId, userId)
+				.in(ReturnOrder::getStatus, ReturnOrderStatusConstant.APPLYING, ReturnOrderStatusConstant.APPROVED)
+				.set(ReturnOrder::getStatus, ReturnOrderStatusConstant.CANCELED).update();
+		if (!canceled) throw new BusinessException("退货订单状态已变更");
 		// 发送消息给管理员
 		DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 		String message = JSON.toJSONString(Map.of(
@@ -148,10 +161,9 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 		BigDecimal promotionDiscount = item.getPromotionalPrice() != null
 				? originalAmount.subtract(item.getPromotionalPrice().multiply(BigDecimal.valueOf(item.getQuantity())))
 				: BigDecimal.ZERO;
-		BigDecimal coupon = Optional.ofNullable(item.getCouponDiscount()).orElse(BigDecimal.ZERO);
 		itemVO.setOriginalAmount(originalAmount);
 		itemVO.setPromotionDiscount(promotionDiscount);
-		itemVO.setFinalAmount(originalAmount.subtract(promotionDiscount).subtract(coupon));
+		itemVO.setFinalAmount(OrderRefundAmounts.lineAmount(item));
 		vo.setOrderItemVO(itemVO);
 		return vo;
 	}
@@ -209,10 +221,9 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 		BigDecimal promotionDiscount = item.getPromotionalPrice() != null
 				? originalAmount.subtract(item.getPromotionalPrice().multiply(BigDecimal.valueOf(item.getQuantity())))
 				: BigDecimal.ZERO;
-		BigDecimal coupon = Optional.ofNullable(item.getCouponDiscount()).orElse(BigDecimal.ZERO);
 		itemVO.setOriginalAmount(originalAmount);
 		itemVO.setPromotionDiscount(promotionDiscount);
-		itemVO.setFinalAmount(originalAmount.subtract(promotionDiscount).subtract(coupon));
+		itemVO.setFinalAmount(OrderRefundAmounts.lineAmount(item));
 		vo.setOrderItemVO(itemVO);
 		return vo;
 	}
@@ -231,6 +242,7 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 
 	//拒绝时拒绝原因应该必填，批准时实际退款金额应该必填，并且要校验金额不能超过原退款金额
 	@Override
+	@Transactional
 	public void audit(Long returnId, Integer status, String rejectReason, BigDecimal actualRefundAmount) {
 		ReturnOrder one = getById(returnId);
 		if (one == null) {
@@ -239,23 +251,32 @@ public class ReturnOrderServiceImpl extends ServiceImpl<ReturnOrderMapper, Retur
 		if (one.getStatus() != ReturnOrderStatusConstant.APPLYING) {
 			throw new BusinessException("退货订单状态错误");
 		}
+		var pending = lambdaUpdate().eq(ReturnOrder::getId, returnId)
+				.eq(ReturnOrder::getStatus, ReturnOrderStatusConstant.APPLYING);
 		if (status == ReturnOrderStatusConstant.REJECTED) {
 			if (rejectReason == null || rejectReason.isEmpty()) {
 				throw new BusinessException("请填写拒绝原因");
 			}
-			one.setRejectReason(rejectReason);
-		}
-		if (status == ReturnOrderStatusConstant.APPROVED) {
+			pending.set(ReturnOrder::getRejectReason, rejectReason);
+		} else if (status == ReturnOrderStatusConstant.APPROVED) {
 			if (actualRefundAmount == null) {
 				throw new BusinessException("请填写实际退款金额");
 			}
-			if (actualRefundAmount.signum() <= 0 || actualRefundAmount.compareTo(one.getExpectedRefundAmount()) > 0) {
-				throw new BusinessException("退款金额不能超过原退款金额");
-			}
-			one.setActualRefundAmount(actualRefundAmount);
+			Payment payment = paymentMapper.selectForUpdateByOrderId(one.getOrderId());
+			BigDecimal limit = refundLimit(one.getOrderId(), one.getOrderItemId(), payment).min(one.getExpectedRefundAmount());
+			OrderRefundAmounts.requireAmount(actualRefundAmount, limit);
+			pending.set(ReturnOrder::getActualRefundAmount, actualRefundAmount);
+		} else {
+			throw new BusinessException("请选择批准或拒绝退款");
 		}
-		one.setStatus(status);
-		updateById(one); // 保存到数据库
+		if (!pending.set(ReturnOrder::getStatus, status).update()) {
+			throw new BusinessException("退货订单状态已变更");
+		}
+	}
+
+	private BigDecimal refundLimit(Long orderId, Long itemId, Payment payment) {
+		var items = orderItemService.lambdaQuery().eq(OrderItem::getOrderId, orderId).list();
+		return OrderRefundAmounts.limits(items, payment).getOrDefault(itemId, BigDecimal.ZERO);
 	}
 
 	@Override

@@ -27,5 +27,6 @@ public interface CouponService extends IService<Coupon> {
 	CouponStatsVO getCouponStats(Long id);
 
 	List<CouponListVO> getAvailableCoupons(Long userId,Integer discountType);
+	List<Coupon> getClaimableCenterCoupons(Long userId);
 
 }

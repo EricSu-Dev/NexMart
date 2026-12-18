@@ -9,6 +9,7 @@ import com.nex.nexmart.model.vo.home.HomeVO;
 import com.nex.nexmart.model.vo.product.ProductVO;
 
 import java.util.List;
+import java.util.Map;
 
 /**
 * @author Eric
@@ -23,5 +24,27 @@ public interface HomeSectionService extends IService<HomeSection> {
 	void removeItem(Integer type, Long itemId);
 	void updateSort(Integer type, List<HomeSectionItem> items);
 
-	HomeVO getHome();
+	HomeVO getHome(Long userId);
+	Recommendations getRecommendations(Long userId);
+	void submitRecommendationFeedback(Long userId, Long productId, RecommendationFeedbackReason reason);
+
+	record Recommendations(List<ProductVO> items, Map<Long, RecommendationBasis> basisByProductId) {
+		public boolean personalized() {
+			return basisByProductId.values().stream().anyMatch(basis -> !basis.signals().isEmpty());
+		}
+	}
+
+	record RecommendationBasis(RecommendationSource source, List<PreferenceSignal> signals) {}
+
+	enum PreferenceSignal {
+		PURCHASE, FAVORITE, BROWSE
+	}
+
+	enum RecommendationSource {
+		PURCHASE_HISTORY, POPULAR, MANUAL, PERSONALIZED
+	}
+
+	enum RecommendationFeedbackReason {
+		NOT_INTERESTED, PRICE_TOO_HIGH, ALREADY_OWNED, NOT_NEEDED_NOW, OTHER
+	}
 }

@@ -38,6 +38,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Random;
+import java.util.Objects;
 
 @Slf4j
 @Service
@@ -264,8 +265,13 @@ public class SeckillOrderServiceImpl implements SeckillOrderService {
 	public void createProductOrderAsync(SeckillProductOrderMessage msg) {
 		Long userId = msg.getUserId();
 		SeckillItem item = seckillItemService.getById(msg.getSeckillItemId());
+		if (item == null || item.getActivityId() == null) throw new BusinessException("秒杀商品绑定已失效");
 		SeckillActivity activity = seckillActivityService.getById(item.getActivityId());
-		Product product = productService.getById(item.getProductId());
+		if (activity == null || !Objects.equals(activity.getStatus(), 1)) throw new BusinessException("秒杀活动已失效");
+		// 与商品删除串行化，避免删除检查后异步秒杀订单才写入订单项。
+		Product product = productService.lambdaQuery().eq(Product::getId, item.getProductId())
+				.last("FOR UPDATE").one();
+		if (product == null) throw new BusinessException("商品不存在");
 
 		// DB层面限购兜底校验（Redis重启后hash丢失的最后防线）
 		long bought = orderService.lambdaQuery()
@@ -277,9 +283,15 @@ public class SeckillOrderServiceImpl implements SeckillOrderService {
 			throw new BusinessException("已达限购上限");
 		}
 
+		if (!Objects.equals(msg.getSkuId(), item.getProductSpecId())
+				|| Objects.equals(product.getHasSpec(), 1) != (msg.getSkuId() != null)) {
+			throw new BusinessException("秒杀商品规格已失效");
+		}
+
 		// 1. 扣秒杀库存
 		boolean seckillStockSuccess = seckillItemService.lambdaUpdate()
 				.eq(SeckillItem::getId, item.getId())
+				.eq(SeckillItem::getActivityId, item.getActivityId())
 				.gt(SeckillItem::getSeckillStock, 0)
 				.setSql("seckill_stock = seckill_stock - 1")
 				.update();
@@ -291,6 +303,9 @@ public class SeckillOrderServiceImpl implements SeckillOrderService {
 		ProductSpec spec = null;
 		if (msg.getSkuId() != null) {
 			spec = productSpecService.getById(msg.getSkuId());
+			if (spec == null || !Objects.equals(spec.getProductId(), product.getId())) {
+				throw new BusinessException("秒杀商品规格已失效");
+			}
 		}
 
 		// 3. 查收货地址

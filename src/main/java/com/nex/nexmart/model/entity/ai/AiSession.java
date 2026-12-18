@@ -26,6 +26,12 @@ public class AiSession implements Serializable {
      */
     private Long userId;
 
+    private String title;
+    private ContextType contextType;
+    private Long contextId;
+
+    public enum ContextType { PRODUCT, ORDER, REFUND }
+
     /**
      * 
      */

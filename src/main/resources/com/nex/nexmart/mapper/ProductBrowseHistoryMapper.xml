@@ -28,6 +28,12 @@
         <if test="categoryId != null">
             AND p.category_id = #{categoryId}
         </if>
+        <if test="from != null">
+            AND h.viewed_at &gt;= #{from}
+        </if>
+        <if test="before != null">
+            AND h.viewed_at &lt; #{before}
+        </if>
         ORDER BY h.viewed_at DESC
     </select>
 

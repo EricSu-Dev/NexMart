@@ -33,7 +33,6 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -176,30 +175,12 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
 
 	@Override
 	public List<CouponListVO> getAvailableCoupons(Long userId, Integer discountType) {
-		LocalDateTime now = LocalDateTime.now();
-
-		// 查询在领取时间内且上架的券
-		List<Coupon> coupons = lambdaQuery()
-				.eq(Coupon::getStatus, 1)// 上架
-				.eq(Coupon::getCouponType,1)//普通商品券
-				.le(Coupon::getReceiveStart, now)
-				.ge(Coupon::getReceiveEnd, now)
-				.eq(discountType != null, Coupon::getDiscountType, discountType)
-				.list();
+		List<Coupon> coupons = listCenterCoupons(discountType);
 
 		//获取分类名称map以及商品名称map
 		CouponDescHelper.ScopeNameMaps scopeNameMaps = couponDescHelper.buildScopeNameMaps(coupons);
 
-		// 统计当前用户已领取的每张优惠券各领了几次
-		Map<Long, Long> receivedCountMap = new HashMap<>();
-		if (userId != null) {
-			List<CouponUser> myList = couponUserMapper.selectList(
-					new LambdaQueryWrapper<CouponUser>().eq(CouponUser::getUserId, userId));
-			receivedCountMap = myList.stream()
-					.collect(Collectors.groupingBy(CouponUser::getCouponId, Collectors.counting()));
-		}
-
-		Map<Long, Long> finalReceivedCountMap = receivedCountMap;
+		Map<Long, Long> receivedCountMap = receivedCounts(userId, coupons);
 		return coupons.stream().map(coupon -> {
 					CouponListVO vo = new CouponListVO();
 					BeanUtils.copyProperties(coupon, vo);
@@ -212,16 +193,39 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
 							scopeNameMaps.getCategoryNameMap(),
 							scopeNameMaps.getProductNameMap());
 
-					// 判断库存
-					boolean remainedOk = coupon.getTotal() == -1 || coupon.getRemained() > 0;
-					//判断是否超出限领数
-					long myCount = finalReceivedCountMap.getOrDefault(coupon.getId(), 0L);
-					boolean limitOk = myCount < coupon.getPerLimit();
-					vo.setReceivable(remainedOk && limitOk);
+					vo.setReceivable(isReceivable(coupon, receivedCountMap));
 
 					return vo;
 				}).sorted(Comparator.comparing(CouponListVO::getReceivable).reversed())
 				.collect(Collectors.toList());
+	}
+
+	@Override
+	public List<Coupon> getClaimableCenterCoupons(Long userId) {
+		List<Coupon> coupons = listCenterCoupons(null);
+		Map<Long, Long> counts = receivedCounts(userId, coupons);
+		return coupons.stream().filter(coupon -> isReceivable(coupon, counts)).toList();
+	}
+
+	private List<Coupon> listCenterCoupons(Integer discountType) {
+		LocalDateTime now = LocalDateTime.now();
+		return lambdaQuery().eq(Coupon::getStatus, 1).eq(Coupon::getCouponType, 1)
+				.eq(Coupon::getReceiveChannel, 1)
+				.le(Coupon::getReceiveStart, now).ge(Coupon::getReceiveEnd, now)
+				.eq(discountType != null, Coupon::getDiscountType, discountType).list();
+	}
+
+	private Map<Long, Long> receivedCounts(Long userId, List<Coupon> coupons) {
+		if (userId == null || coupons.isEmpty()) return Map.of();
+		return couponUserMapper.selectList(new LambdaQueryWrapper<CouponUser>()
+				.select(CouponUser::getCouponId).eq(CouponUser::getUserId, userId)
+				.in(CouponUser::getCouponId, coupons.stream().map(Coupon::getId).toList()))
+				.stream().collect(Collectors.groupingBy(CouponUser::getCouponId, Collectors.counting()));
+	}
+
+	private boolean isReceivable(Coupon coupon, Map<Long, Long> counts) {
+		return (coupon.getTotal() == -1 || coupon.getRemained() > 0)
+				&& coupon.getPerLimit() != null && counts.getOrDefault(coupon.getId(), 0L) < coupon.getPerLimit();
 	}
 
 	// ---- 私有方法 ----

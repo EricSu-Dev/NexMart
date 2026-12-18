@@ -15,9 +15,20 @@ import java.util.List;
  */
 public interface ProductService extends IService<Product> {
 
+	default PageResult<ProductVO> pageProducts(long current, long size, String keyword, Long categoryId,
+	                                           Integer status, BigDecimal minPrice, BigDecimal maxPrice,
+	                                           String sortBy, String sortOrder, Integer role) {
+		return pageProducts(current, size, keyword, categoryId, status, minPrice, maxPrice,
+				sortBy, sortOrder, role, false);
+	}
+
 	PageResult<ProductVO> pageProducts(long current, long size, String keyword, Long categoryId,
 	                                   Integer status, BigDecimal minPrice, BigDecimal maxPrice,
-	                                   String sortBy, String sortOrder, Integer role);
+	                                   String sortBy, String sortOrder, Integer role, boolean inStock);
+
+	PageResult<ProductVO> pageProductsByPromotionPrice(long current, long size, String keyword, Long categoryId,
+	                                                   BigDecimal minPrice, BigDecimal maxPrice,
+	                                                   String sortBy, String sortOrder, boolean inStock);
 
 	ProductVO getProductDetail(Long id);
 

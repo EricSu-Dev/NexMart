@@ -1,10 +1,11 @@
 package com.nex.nexmart.service.impl.home;
 
-import com.alibaba.fastjson.JSON;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.nex.nexmart.common.constant.HomeSectionStatusConstants;
 import com.nex.nexmart.common.constant.HomeSectionTypeConstant;
+import com.nex.nexmart.common.constant.ProductStatusConstant;
 import com.nex.nexmart.exception.BusinessException;
+import com.nex.nexmart.mapper.HomeRecommendationFeedbackMapper;
 import com.nex.nexmart.mapper.base.HomeSectionMapper;
 import com.nex.nexmart.model.dto.home.HomeSectionConfigDTO;
 import com.nex.nexmart.model.entity.Promotion;
@@ -24,15 +25,15 @@ import com.nex.nexmart.service.intf.product.ProductService;
 import com.nex.nexmart.service.intf.product.ProductSpecService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
@@ -47,12 +48,14 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 	private final CategoryService categoryService;
 	private final ProductSpecService productSpecService;
 	private final PromotionService promotionService;
-	private final StringRedisTemplate stringRedisTemplate;
+	private final HomeRecommendationService recommendationService;
+	private final HomeRecommendationFeedbackMapper recommendationFeedbackMapper;
 
-	private static final String HOME_MANUAL_SECTION_KEY_PREFIX = "NexMart:home:section:manual:";
-	private static final String HOME_AUTO_SECTION_KEY_PREFIX = "NexMart:home:section:auto:";
-	private static final long MANUAL_SECTION_CACHE_MINUTES = 10;
-	private static final long AUTO_SECTION_CACHE_MINUTES = 5;
+	@Value("${nexmart.home.recommendation-price-feedback-threshold:5}")
+	private int priceFeedbackThreshold = 5;
+
+	private static final Recommendations EMPTY_RECOMMENDATIONS = new Recommendations(List.of(), Map.of());
+	private static final RecommendationBasis MANUAL = new RecommendationBasis(RecommendationSource.MANUAL, List.of());
 
 	@Override
 	public List<HomeSectionVO> getAllSections() {
@@ -62,7 +65,7 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 			BeanUtils.copyProperties(s, vo);
 			// 仅手动模式展示已配置商品
 			if (s.getAutoMode() == 0) {
-				vo.setItems(getItems(s.getSectionType()));
+				vo.setItems(listManualItems(s.getSectionType()));
 			}
 			return vo;
 		}).toList();
@@ -71,20 +74,13 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 	@Override
 	public List<ProductVO> getItems(Integer type) {
 		getSectionByTypeOrThrow(type);
-		String cacheKey = buildManualSectionKey(type);
-		String cached = stringRedisTemplate.opsForValue().get(cacheKey);
-		if (cached != null) {
-			return JSON.parseArray(cached, ProductVO.class);
-		}
-		List<ProductVO> items = listManualItems(type);
-		stringRedisTemplate.opsForValue().set(cacheKey, JSON.toJSONString(items), MANUAL_SECTION_CACHE_MINUTES, TimeUnit.MINUTES);
-		return items;
+		return listManualItems(type);
 	}
 
 	private List<ProductVO> listManualItems(Integer type) {
 		List<HomeSectionItem> sectionItems = homeSectionItemService.lambdaQuery()
 				.eq(HomeSectionItem::getSectionType, type)
-				.orderByAsc(HomeSectionItem::getSort)
+				.orderByAsc(HomeSectionItem::getSort, HomeSectionItem::getId)
 				.list();
 		if (sectionItems.isEmpty()) {
 			return List.of();
@@ -100,49 +96,15 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 			return List.of();
 		}
 
-		List<Long> categoryIds = products.stream().map(Product::getCategoryId).toList();
-		Map<Long, String> categoryMap = categoryService.getCategoryNameMap(categoryIds);
-
-		List<Long> hasSpecProductIds = products.stream()
-				.filter(s -> s.getHasSpec() == 1)
-				.map(Product::getId)
-				.toList();
-		Map<Long, List<ProductSpecVO>> specVOListMap = hasSpecProductIds.isEmpty()
-				? Map.of()
-				: productSpecService.lambdaQuery()
-				.in(ProductSpec::getProductId, hasSpecProductIds)
-				.orderByAsc(ProductSpec::getSort)
-				.list()
-				.stream()
-				.collect(Collectors.groupingBy(
-						ProductSpec::getProductId,
-						Collectors.mapping(s -> {
-							ProductSpecVO vo = new ProductSpecVO();
-							BeanUtils.copyProperties(s, vo);
-							return vo;
-						}, Collectors.toList())
-				));
-
-		Map<Long, Product> productMap = products.stream().collect(Collectors.toMap(Product::getId, p -> p));
-		List<Promotion> activePromotions = promotionService.getActivePromotionList(productIds, categoryIds);
-
+		Map<Long, ProductVO> productMap = toProductVOs(products).stream()
+				.collect(Collectors.toMap(ProductVO::getId, product -> product));
 		List<ProductVO> productVOs = new ArrayList<>();
 		for (HomeSectionItem item : sectionItems) {
-			Product product = productMap.get(item.getProductId());
+			ProductVO product = productMap.get(item.getProductId());
 			if (product != null) {
-				ProductVO vo = new ProductVO();
+				var vo = new ProductVO();
 				BeanUtils.copyProperties(product, vo);
-				vo.setId(product.getId());
 				vo.setItemId(item.getId());
-				vo.setCategoryName(categoryMap.get(product.getCategoryId()));
-				if (product.getHasSpec() == 1) {
-					vo.setProductSpecList(specVOListMap.get(product.getId()));
-				}
-				Promotion best = promotionService.findBestPromotion(product, activePromotions);
-				if (best != null) {
-					vo.setPromotionName(best.getName());
-					vo.setDiscountedPrice(promotionService.calcDiscountedPrice(product.getPrice(), best));
-				}
 				productVOs.add(vo);
 			}
 		}
@@ -154,7 +116,6 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 		HomeSection section = getSectionByTypeOrThrow(type);
 		BeanUtils.copyProperties(dto, section);
 		updateById(section);
-		clearSectionCache(type);
 	}
 
 	@Override
@@ -183,7 +144,6 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 		item.setProductId(productId);
 		item.setSort(nextSort);
 		homeSectionItemService.save(item);
-		clearSectionCache(type);
 	}
 
 	@Override
@@ -193,39 +153,34 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 			throw new BusinessException("配置项不存在");
 		}
 		homeSectionItemService.removeById(itemId);
-		clearSectionCache(type);
 	}
 
 	@Override
 	public void updateSort(Integer type, List<HomeSectionItem> items) {
 		getSectionByTypeOrThrow(type);
 		homeSectionItemService.updateBatchById(items);
-		clearSectionCache(type);
 	}
 
 	//用户端
 	@Override
-	public HomeVO getHome() {
+	@Transactional(readOnly = true)
+	public HomeVO getHome(Long userId) {
 		HomeVO vo = new HomeVO();
 		List<HomeSection> sections = lambdaQuery()
 				.eq(HomeSection::getStatus, HomeSectionStatusConstants.ENABLED)
 				.list();
-		if (sections == null) {
-			return null;
-		}
-
 		for (HomeSection section : sections) {
-			List<ProductVO> items;
-			if (section.getAutoMode() == 0) {
-				items = getItems(section.getSectionType());
-			} else {
-				items = getAutoModeItems(section);
+			if (section.getSectionType() == HomeSectionTypeConstant.RECOMMENDATION) {
+				Recommendations recommendations = buildRecommendations(section, userId);
+				vo.setRecommendations(recommendations.items());
+				vo.setPersonalizedRecommendations(recommendations.personalized());
+				continue;
 			}
 
+			List<ProductVO> items = section.getAutoMode() == 0 ? listVisibleManualItems(section) : listAutoModeItems(section);
 			switch (section.getSectionType()) {
 				case HomeSectionTypeConstant.HOT_SALE -> vo.setHotSales(items);
 				case HomeSectionTypeConstant.NEW_ARRIVAL -> vo.setNewArrivals(items);
-				case HomeSectionTypeConstant.RECOMMENDATION -> vo.setRecommendations(items);
 				default -> {
 				}
 			}
@@ -233,21 +188,60 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 		return vo;
 	}
 
-	private List<ProductVO> getAutoModeItems(HomeSection section) {
-		// 随机推荐保留每次请求随机特性，不缓存
-		if (Objects.equals(section.getSectionType(), HomeSectionTypeConstant.RECOMMENDATION)) {
-			return listAutoModeItems(section);
-		}
+	@Override
+	@Transactional(readOnly = true)
+	public Recommendations getRecommendations(Long userId) {
+		HomeSection section = lambdaQuery()
+				.eq(HomeSection::getSectionType, HomeSectionTypeConstant.RECOMMENDATION)
+				.eq(HomeSection::getStatus, HomeSectionStatusConstants.ENABLED)
+				.one();
+		return section == null ? EMPTY_RECOMMENDATIONS
+				: buildRecommendations(section, userId);
+	}
 
-		String cacheKey = buildAutoSectionKey(section.getSectionType());
-		String cached = stringRedisTemplate.opsForValue().get(cacheKey);
-		if (cached != null) {
-			return JSON.parseArray(cached, ProductVO.class);
+	@Override
+	public void submitRecommendationFeedback(Long userId, Long productId, RecommendationFeedbackReason reason) {
+		boolean existing = recommendationFeedbackMapper.exists(userId, productId);
+		if (!existing && getRecommendations(userId).items().stream().noneMatch(product -> productId.equals(product.getId()))) {
+			throw new BusinessException("该商品已不在当前推荐列表中，请刷新首页");
 		}
+		recommendationFeedbackMapper.save(userId, productId, reason.name());
+	}
 
-		List<ProductVO> items = listAutoModeItems(section);
-		stringRedisTemplate.opsForValue().set(cacheKey, JSON.toJSONString(items), AUTO_SECTION_CACHE_MINUTES, TimeUnit.MINUTES);
-		return items;
+	private Recommendations buildRecommendations(HomeSection section, Long userId) {
+		int limit = Optional.ofNullable(section.getAutoLimit()).orElse(0);
+		if (section.getAutoMode() != 0 && limit <= 0) return EMPTY_RECOMMENDATIONS;
+		var restrictions = recommendationService.restrictions(userId, Math.max(2, priceFeedbackThreshold));
+		if (section.getAutoMode() == 0) {
+			List<ProductVO> visible = listVisibleManualItems(section).stream()
+					.filter(product -> !restrictions.excluded().contains(product.getId())).toList();
+			return new Recommendations(visible, visible.stream()
+					.collect(Collectors.toMap(ProductVO::getId, product -> MANUAL, (first, duplicate) -> first)));
+		}
+		var selected = recommendationService.select(userId, limit, restrictions);
+		if (selected.isEmpty()) return EMPTY_RECOMMENDATIONS;
+		var ids = selected.stream().map(HomeRecommendationService.Selection::id).toList();
+		var rows = productService.lambdaQuery().in(Product::getId, ids)
+				.eq(Product::getStatus, ProductStatusConstant.LISTED)
+				.gt(Product::getStock, 0).list();
+		var byId = toProductVOs(rows).stream().collect(Collectors.toMap(ProductVO::getId, product -> product));
+		var products = new ArrayList<ProductVO>();
+		var bases = new HashMap<Long, RecommendationBasis>();
+		for (var item : selected) {
+			ProductVO product = byId.get(item.id());
+			if (product != null) {
+				products.add(product);
+				bases.put(item.id(), item.basis());
+			}
+		}
+		return new Recommendations(List.copyOf(products), Map.copyOf(bases));
+	}
+
+	private List<ProductVO> listVisibleManualItems(HomeSection section) {
+		return listManualItems(section.getSectionType()).stream()
+				.filter(product -> ProductStatusConstant.LISTED.equals(product.getStatus())
+						&& product.getStock() != null && product.getStock() > 0)
+				.toList();
 	}
 
 	private List<ProductVO> listAutoModeItems(HomeSection section) {
@@ -256,28 +250,10 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 			return List.of();
 		}
 
-		List<Product> products = switch (section.getSectionType()) {
-			case HomeSectionTypeConstant.HOT_SALE -> productService.lambdaQuery()
-					.eq(Product::getStatus, 1)
-					.orderByDesc(Product::getSales)
-					.last("LIMIT " + autoLimit)
-					.list();
-			case HomeSectionTypeConstant.NEW_ARRIVAL -> productService.lambdaQuery()
-					.eq(Product::getStatus, 1)
-					.orderByDesc(Product::getUpdatedAt)
-					.last("LIMIT " + autoLimit)
-					.list();
-			case HomeSectionTypeConstant.RECOMMENDATION -> productService.lambdaQuery()
-					.eq(Product::getStatus, 1)
-					.last("ORDER BY RAND() LIMIT " + autoLimit)
-					.list();
-			default -> productService.lambdaQuery()
-					.eq(Product::getStatus, 1)
-					.last("LIMIT " + autoLimit)
-					.list();
-		};
-
-		return autoModeProductConvertVO(products);
+		var query = productService.lambdaQuery().eq(Product::getStatus, ProductStatusConstant.LISTED).gt(Product::getStock, 0);
+		if (section.getSectionType() == HomeSectionTypeConstant.NEW_ARRIVAL) query.orderByDesc(Product::getCreatedAt, Product::getId);
+		else query.orderByDesc(Product::getSales, Product::getId);
+		return toProductVOs(query.last("LIMIT " + autoLimit).list());
 	}
 
 	private HomeSection getSectionByTypeOrThrow(Integer type) {
@@ -290,28 +266,16 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 		return section;
 	}
 
-	private void clearSectionCache(Integer type) {
-		stringRedisTemplate.delete(List.of(buildManualSectionKey(type), buildAutoSectionKey(type)));
-	}
-
-	private String buildManualSectionKey(Integer type) {
-		return HOME_MANUAL_SECTION_KEY_PREFIX + type;
-	}
-
-	private String buildAutoSectionKey(Integer type) {
-		return HOME_AUTO_SECTION_KEY_PREFIX + type;
-	}
-
-	private List<ProductVO> autoModeProductConvertVO(List<Product> products) {
+	private List<ProductVO> toProductVOs(List<Product> products) {
 		if (products.isEmpty()) {
 			return List.of();
 		}
 
-		List<Long> categoryIds = productService.extractCategoryIds(products);
+		List<Long> categoryIds = products.stream().map(Product::getCategoryId).distinct().toList();
 		Map<Long, String> categoryMap = categoryService.getCategoryNameMap(categoryIds);
 
 		List<Long> hasSpecProductIds = products.stream()
-				.filter(s -> s.getHasSpec() == 1)
+				.filter(s -> Integer.valueOf(1).equals(s.getHasSpec()))
 				.map(Product::getId)
 				.toList();
 		Map<Long, List<ProductSpecVO>> specVOListMap = hasSpecProductIds.isEmpty()
@@ -338,7 +302,7 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 			BeanUtils.copyProperties(product, vo);
 			vo.setId(product.getId());
 			vo.setCategoryName(categoryMap.get(product.getCategoryId()));
-			if (product.getHasSpec() == 1) {
+			if (Integer.valueOf(1).equals(product.getHasSpec())) {
 				vo.setProductSpecList(specVOListMap.get(product.getId()));
 			}
 			Promotion best = promotionService.findBestPromotion(product, promotions);

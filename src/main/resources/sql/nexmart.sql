@@ -87,10 +87,15 @@ DROP TABLE IF EXISTS `ai_session`;
 CREATE TABLE `ai_session` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `user_id` bigint NOT NULL COMMENT '用户ID',
+  `title` varchar(80) DEFAULT NULL,
+  `context_type` varchar(16) DEFAULT NULL,
+  `context_id` bigint DEFAULT NULL,
+  `memory_summary` text COMMENT '较早会话的增量摘要',
+  `summary_through_message_id` bigint DEFAULT NULL COMMENT '摘要覆盖到的最后一条助手消息 ID',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_ai_session_user_id` (`user_id`)
+  KEY `idx_ai_session_user_recent` (`user_id`, `updated_at`, `id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=4 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -100,7 +105,8 @@ CREATE TABLE `ai_session` (
 
 LOCK TABLES `ai_session` WRITE;
 /*!40000 ALTER TABLE `ai_session` DISABLE KEYS */;
-INSERT INTO `ai_session` VALUES (3,2,'2026-04-20 22:14:35','2026-04-20 22:14:35');
+INSERT INTO `ai_session` (`id`, `user_id`, `title`, `created_at`, `updated_at`)
+VALUES (3,2,'历史对话','2026-04-20 22:14:35','2026-04-20 22:14:35');
 /*!40000 ALTER TABLE `ai_session` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -434,6 +440,19 @@ LOCK TABLES `home_section_item` WRITE;
 INSERT INTO `home_section_item` VALUES (5,1,14,1),(6,3,13,1),(7,1,11,4),(9,1,10,5),(10,1,63,2),(11,1,56,6),(12,1,45,7),(13,1,35,8),(14,1,3,3);
 /*!40000 ALTER TABLE `home_section_item` ENABLE KEYS */;
 UNLOCK TABLES;
+
+DROP TABLE IF EXISTS `home_recommendation_feedback`;
+CREATE TABLE `home_recommendation_feedback` (
+  `product_id` bigint NOT NULL,
+  `user_id` bigint NOT NULL,
+  `reason` varchar(32) NOT NULL,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`product_id`, `user_id`),
+  KEY `idx_home_feedback_user` (`user_id`, `product_id`),
+  KEY `idx_home_feedback_reason` (`reason`, `product_id`),
+  CONSTRAINT `fk_home_feedback_product` FOREIGN KEY (`product_id`) REFERENCES `product` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_home_feedback_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 --
 -- Table structure for table `order`

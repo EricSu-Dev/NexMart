@@ -3,6 +3,7 @@ package com.nex.nexmart.service.intf.product;
 import com.nex.nexmart.model.entity.product.ProductSpec;
 import com.baomidou.mybatisplus.extension.service.IService;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -11,5 +12,6 @@ import java.util.Map;
 *  2026-03-29 22:35:09
 */
 public interface ProductSpecService extends IService<ProductSpec> {
+	boolean hasDuplicateSpecNames(List<String> names);
 	Map<Long,String> getSpecNameMap(Long productId);
 }

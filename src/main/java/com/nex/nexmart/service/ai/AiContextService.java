@@ -1,65 +1,153 @@
 package com.nex.nexmart.service.ai;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.nex.nexmart.mapper.CouponUserMapper;
+import com.nex.nexmart.common.constant.OrderStatusConstants;
+import com.nex.nexmart.common.constant.ProductStatusConstant;
 import com.nex.nexmart.mapper.OrderMapper;
 import com.nex.nexmart.mapper.UserPointsMapper;
 import com.nex.nexmart.mapper.base.ProductMapper;
+import com.nex.nexmart.mapper.base.OrderItemMapper;
+import com.nex.nexmart.mapper.base.ProductSpecMapper;
 import com.nex.nexmart.mapper.base.PromotionMapper;
 import com.nex.nexmart.mapper.base.SeckillActivityMapper;
 import com.nex.nexmart.model.entity.Promotion;
 import com.nex.nexmart.model.entity.checkinPoint.UserPoints;
-import com.nex.nexmart.model.entity.coupon.CouponUser;
 import com.nex.nexmart.model.entity.order.Order;
+import com.nex.nexmart.model.entity.order.OrderItem;
 import com.nex.nexmart.model.entity.product.Product;
+import com.nex.nexmart.model.entity.product.ProductSpec;
 import com.nex.nexmart.model.entity.seckill.SeckillActivity;
+import com.nex.nexmart.model.vo.coupon.MyCouponVO;
+import com.nex.nexmart.service.intf.PromotionService;
+import com.nex.nexmart.service.intf.AddressService;
+import com.nex.nexmart.service.intf.coupon.CouponUserService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.DayOfWeek;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.TemporalAdjusters;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class AiContextService {
 
+	private static final int MAX_PRODUCT_DESCRIPTION_LENGTH = 600;
+	private static final int MAX_PRODUCT_SPECS = 12;
+	private static final int MAX_ORDER_ITEMS = 12;
+	private static final Pattern DELIVERY_ADDRESS_QUESTION = Pattern.compile(
+			"(?:收货|配送|邮寄|寄送|送货|订单)地址|(?:送|寄|发|配送)到(?:哪|什么地方)|地址(?:是)?(?:哪|什么)");
+	private static final Pattern OTHER_ADDRESS_QUESTION = Pattern.compile("(?:退货|退回|寄回|商家|门店|仓库|自提|发货)(?:的)?地址");
+	private static final Map<Integer, String> ORDER_STATUS = Map.of(
+			OrderStatusConstants.CANCELLED, "已取消", OrderStatusConstants.PENDING_PAYMENT, "待付款",
+			OrderStatusConstants.PENDING_DELIVERY, "待发货", OrderStatusConstants.PENDING_RECEIPT, "待收货",
+			OrderStatusConstants.COMPLETED, "已完成");
+
 	private final ProductMapper productMapper;
+	private final ProductSpecMapper productSpecMapper;
+	private final PromotionService promotionService;
 	private final OrderMapper orderMapper;
-	private final CouponUserMapper couponUserMapper;
+	private final OrderItemMapper orderItemMapper;
+	private final CouponUserService couponUserService;
 	private final UserPointsMapper userPointsMapper;
 	private final PromotionMapper promotionMapper;
 	private final SeckillActivityMapper seckillActivityMapper;
+	@Autowired
+	private AddressService addressService;
+
+	public String queryCurrentProduct(Long productId) {
+		Product product = productMapper.selectById(productId);
+		if (product == null || (!ProductStatusConstant.LISTED.equals(product.getStatus())
+				&& !ProductStatusConstant.SOLD_OUT.equals(product.getStatus()))) {
+			return "【当前咨询商品】商品不存在或已下架，无法提供其详情。";
+		}
+		List<ProductSpec> specs = !Integer.valueOf(1).equals(product.getHasSpec()) ? List.of()
+				: productSpecMapper.selectList(new LambdaQueryWrapper<ProductSpec>()
+						.select(ProductSpec::getSpecName, ProductSpec::getStock)
+						.eq(ProductSpec::getProductId, productId)
+						.orderByAsc(ProductSpec::getSort, ProductSpec::getId));
+		Promotion promotion = product.getPrice() == null ? null
+				: promotionService.getActivePromotion(productId, product.getCategoryId(), product.getPrice());
+		BigDecimal discountedPrice = promotion == null ? null
+				: promotionService.calcDiscountedPrice(product.getPrice(), promotion);
+		return formatCurrentProduct(product, specs, discountedPrice);
+	}
+
+	static String formatCurrentProduct(Product product, List<ProductSpec> specs, BigDecimal discountedPrice) {
+		StringBuilder context = new StringBuilder("【当前咨询商品】\n商品名称：").append(product.getName());
+		if (product.getPrice() != null) {
+			context.append("\n标价：").append(product.getPrice().toPlainString()).append(" 元");
+		}
+		if (discountedPrice != null) {
+			context.append("\n当前促销价：").append(discountedPrice.toPlainString()).append(" 元");
+		}
+		if (ProductStatusConstant.SOLD_OUT.equals(product.getStatus())) {
+			context.append("\n销售状态：已售空");
+		} else if (Integer.valueOf(1).equals(product.getHasSpec())) {
+			appendProductSpecs(context, specs);
+		} else if (product.getStock() != null) {
+			context.append("\n当前库存：").append(product.getStock()).append(" 件");
+		}
+		if (StringUtils.hasText(product.getDescription())) {
+			String description = product.getDescription().strip();
+			int length = description.codePointCount(0, description.length());
+			int end = description.offsetByCodePoints(0, Math.min(MAX_PRODUCT_DESCRIPTION_LENGTH, length));
+			context.append("\n商品介绍：").append(description, 0, end);
+		}
+		return context.toString();
+	}
+
+	private static void appendProductSpecs(StringBuilder context, List<ProductSpec> specs) {
+		if (specs.isEmpty()) {
+			context.append("\n规格库存：暂无可用数据");
+			return;
+		}
+		if (specs.stream().allMatch(spec -> spec.getStock() != null)) {
+			long total = specs.stream().mapToLong(ProductSpec::getStock).sum();
+			context.append("\n规格总库存：").append(total).append(" 件");
+		}
+		context.append("\n规格库存：");
+		for (ProductSpec spec : specs.stream().limit(MAX_PRODUCT_SPECS).toList()) {
+			context.append("\n- ").append(spec.getSpecName()).append("：");
+			context.append(spec.getStock() == null ? "未提供" : spec.getStock() + " 件");
+		}
+		if (specs.size() > MAX_PRODUCT_SPECS) context.append("\n其余规格请在商品详情页查看。");
+	}
 
 
-	// 商品查询（按关键词，最多5条）
+	@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 	public String queryProduct(String keyword) {
 		if (keyword == null || keyword.isBlank()) {
 			return "请提供商品名称或型号，以便查询实时价格和库存。";
 		}
-		String[] keywords = keyword.split("\\s+");
-		List<Product> products = productMapper.selectList(
-				new LambdaQueryWrapper<Product>()
-						.and(w -> {
-							for (String kw : keywords) {
-								w.or(inner -> inner
-										.like(Product::getName, kw)
-										.or()
-										.like(Product::getDescription, kw));
-							}
-						})
-						.eq(Product::getStatus, 1)
-						.last("limit 5")
-		);
+		var search = new ProductMapper.PromotionPriceSearch(keyword.strip(), null, null, null,
+				null, false, false, LocalDateTime.now(), true);
+		var page = productMapper.pageByPromotionPrice(search, 1, 5);
+		var products = page.getRecords();
 		if (products.isEmpty()) return "商城中未找到与\"" + keyword + "\"相关的商品";
-		StringBuilder sb = new StringBuilder("以下是相关商品：\n");
-		for (Product p : products) {
-			sb.append(String.format("- %s，售价%.2f元，库存%d件\n",
-					p.getName(), p.getPrice(), p.getStock()));
+		var reply = new StringBuilder(page.getTotal() == 1 ? "找到以下商品：" : "找到 " + page.getTotal() + " 件相关商品，请核对商品名称：");
+		for (var product : products) {
+			reply.append("\n- ").append(product.getName()).append("，标价 ").append(product.getPrice().toPlainString()).append(" 元");
+			if (product.getDiscountedPrice() != null) {
+				reply.append("，当前活动价 ").append(product.getDiscountedPrice().toPlainString()).append(" 元");
+			}
+			if (product.getStock() != null) reply.append("，库存 ").append(product.getStock()).append(" 件");
 		}
-		return sb.toString();
+		return reply.append("\n券后价以本人可用优惠券及结算预览为准。").toString();
 	}
 
 	// 进行中的促销活动
@@ -124,24 +212,204 @@ public class AiContextService {
 		return sb.toString();
 	}
 
-	private String formatOrder(Order order) {
-		Map<Integer, String> statusMap = Map.of(
-				0, "已取消", 1, "待付款", 2, "待发货", 3, "待收货", 4, "已完成");
-		return String.format("订单号%s，实付%.2f元，状态：%s",
-				order.getOrderNo(), order.getFinalAmount(),
-				statusMap.getOrDefault(order.getStatus(), "未知"));
+	public String queryOrders(Long userId, List<Integer> statuses, String mode) {
+		if (statuses != null && (statuses.isEmpty() || statuses.stream().anyMatch(s -> s == null || s < 0 || s > 4)))
+			throw new IllegalArgumentException("invalid order statuses");
+		long count = countOrders(userId, statuses);
+		StringBuilder result = new StringBuilder("符合条件的订单共 ").append(count).append(" 笔。");
+		if (statuses != null && statuses.size() == 2 && statuses.containsAll(List.of(
+				OrderStatusConstants.PENDING_DELIVERY, OrderStatusConstants.PENDING_RECEIPT))) result.append("包含待发货和待收货订单。");
+		if (!"count".equals(mode) && count > 0) {
+			var query = new LambdaQueryWrapper<Order>().eq(Order::getUserId, userId)
+					.in(statuses != null, Order::getStatus, statuses)
+					.orderByDesc(Order::getCreatedAt, Order::getId).last("LIMIT 10");
+			for (Order order : orderMapper.selectList(query)) result.append("\n- ").append(formatOrder(order));
+			if (count > 10) result.append("\n仅列出最近 10 笔。");
+		}
+		return result.toString();
 	}
 
-	// 用户未使用的优惠券
-	public String queryCoupon(Long userId) {
-		List<CouponUser> list = couponUserMapper.selectList(
-				new LambdaQueryWrapper<CouponUser>()
-						.eq(CouponUser::getUserId, userId)
-						.eq(CouponUser::getStatus, 0)
-						.ge(CouponUser::getExpireAt, LocalDateTime.now())
-		);
-		if (list.isEmpty()) return "您当前没有可用的优惠券。";
-		return String.format("您当前有%d张可用优惠券，请前往\"个人中心\"的\"我的券包\"查看详情", list.size());
+	public String queryOrderCounts(Long userId, List<Integer> statuses) {
+		List<Integer> selected = statuses == null ? ORDER_STATUS.keySet().stream().sorted().toList() : statuses;
+		StringBuilder result = new StringBuilder();
+		long total = 0;
+		for (Integer status : selected) {
+			if (!ORDER_STATUS.containsKey(status)) throw new IllegalArgumentException("invalid order status");
+			long count = countOrders(userId, List.of(status));
+			result.append(orderStatus(status)).append("：").append(count).append(" 笔\n");
+			total += count;
+		}
+		return result.append("以上状态合计 ").append(total).append(" 笔。").toString();
+	}
+
+	private long countOrders(Long userId, List<Integer> statuses) {
+		return orderMapper.selectCount(new LambdaQueryWrapper<Order>().eq(Order::getUserId, userId)
+				.in(statuses != null, Order::getStatus, statuses));
+	}
+
+	private String formatOrder(Order order) {
+		String amount = order.getFinalAmount() == null ? "" : "，下单时应付" + order.getFinalAmount().toPlainString() + "元";
+		return "订单号" + order.getOrderNo() + "，订单状态：" + orderStatus(order.getStatus())
+				+ "，支付状态：" + paymentStatus(order.getPayStatus()) + amount;
+	}
+
+	Order findCurrentOrder(Long userId, Long orderId, boolean addressOnly) {
+		return findOrder(userId, orderId, null, addressOnly);
+	}
+
+	Order findOrder(Long userId, Long orderId, String orderNo, boolean addressOnly) {
+		var query = new LambdaQueryWrapper<Order>()
+				.eq(Order::getUserId, userId)
+				.eq(orderNo != null, Order::getOrderNo, orderNo)
+				.eq(orderNo == null, Order::getId, orderId);
+		if (addressOnly) {
+			query.select(Order::getId, Order::getAddress);
+		} else {
+			query.select(Order::getId, Order::getOrderNo, Order::getStatus, Order::getPayStatus,
+					Order::getOriginalAmount, Order::getFinalAmount, Order::getPromotionTotalDiscount,
+					Order::getSeckillDiscount, Order::getProductCouponTotalDiscount, Order::getOrderCouponName,
+					Order::getOrderCouponDiscount);
+		}
+		return orderMapper.selectOne(query);
+	}
+
+	String describeCurrentOrder(Order ownedOrder) {
+		String facts = formatCurrentOrder(ownedOrder);
+		try {
+			List<OrderItem> items = orderItemMapper.selectList(new LambdaQueryWrapper<OrderItem>()
+					.select(OrderItem::getProductName, OrderItem::getSpecName, OrderItem::getQuantity,
+							OrderItem::getPrice, OrderItem::getCouponName, OrderItem::getCouponDiscount)
+					.eq(OrderItem::getOrderId, ownedOrder.getId())
+					.orderByAsc(OrderItem::getId)
+					.last("LIMIT " + (MAX_ORDER_ITEMS + 1)));
+			return facts + formatOrderItems(items);
+		} catch (RuntimeException error) {
+			log.warn("AI 订单商品明细查询失败：{}", error.getClass().getSimpleName());
+			return facts + "\n订单商品明细暂不可用。";
+		}
+	}
+
+	static boolean isDeliveryAddressQuestion(String message) {
+		String compactMessage = message.replaceAll("[\\s\\p{Z}]", "");
+		return DELIVERY_ADDRESS_QUESTION.matcher(compactMessage).find()
+				&& !OTHER_ADDRESS_QUESTION.matcher(compactMessage).find();
+	}
+
+	static String formatDeliveryAddress(Order order) {
+		return StringUtils.hasText(order.getAddress())
+				? "这笔订单的收货地址是：" + order.getAddress() + "。如需修改，请联系人工客服核实。"
+				: "这笔订单暂无收货地址记录，可以打开订单详情核对。";
+	}
+
+	String defaultDeliveryAddress(Long userId) {
+		return addressService.listByUserId(userId).stream()
+				.filter(address -> Integer.valueOf(1).equals(address.getIsDefault()))
+				.findFirst()
+				.filter(address -> StringUtils.hasText(address.getDetailAddress()))
+				.map(address -> Stream.of(address.getProvince(), address.getCity(),
+								address.getDistrict(), address.getDetailAddress())
+						.filter(StringUtils::hasText).collect(Collectors.joining()))
+				.orElse(null);
+	}
+
+	static String formatCurrentOrder(Order order) {
+		StringBuilder facts = new StringBuilder("【当前咨询订单】");
+		if (StringUtils.hasText(order.getOrderNo())) facts.append("\n订单号：").append(order.getOrderNo());
+		facts.append("\n订单状态：").append(orderStatus(order.getStatus()))
+				.append("\n支付状态：").append(paymentStatus(order.getPayStatus()));
+		if (order.getOriginalAmount() != null) {
+			facts.append("\n商品原价合计：").append(order.getOriginalAmount().toPlainString()).append(" 元");
+		}
+		if (order.getFinalAmount() != null) {
+			facts.append("\n下单时应付金额：").append(order.getFinalAmount().toPlainString()).append(" 元");
+		}
+		appendDiscount(facts, "活动优惠", order.getPromotionTotalDiscount());
+		appendDiscount(facts, "秒杀优惠", order.getSeckillDiscount());
+		appendDiscount(facts, "商品券优惠", order.getProductCouponTotalDiscount());
+		String orderCouponLabel = StringUtils.hasText(order.getOrderCouponName())
+				? "订单券优惠（" + order.getOrderCouponName() + "）" : "订单券优惠";
+		appendDiscount(facts, orderCouponLabel, order.getOrderCouponDiscount());
+		return facts.toString();
+	}
+
+	private static void appendDiscount(StringBuilder facts, String label, BigDecimal discount) {
+		if (discount != null && discount.signum() > 0) {
+			facts.append("\n").append(label).append("：").append(discount.toPlainString()).append(" 元");
+		}
+	}
+
+	private static String formatOrderItems(List<OrderItem> items) {
+		if (items.isEmpty()) return "\n订单暂无商品明细。";
+		StringBuilder facts = new StringBuilder("\n订单商品清单（下单时记录）：");
+		for (OrderItem item : items.stream().limit(MAX_ORDER_ITEMS).toList()) {
+			facts.append("\n- ").append(item.getProductName());
+			if (StringUtils.hasText(item.getSpecName())) facts.append(" · ").append(item.getSpecName());
+			if (item.getQuantity() != null) facts.append("，数量 ").append(item.getQuantity());
+			if (item.getPrice() != null) facts.append("，下单时原单价 ").append(item.getPrice().toPlainString()).append(" 元");
+			if (item.getCouponDiscount() != null && item.getCouponDiscount().signum() > 0) {
+				facts.append("，商品券");
+				if (StringUtils.hasText(item.getCouponName())) facts.append("「").append(item.getCouponName()).append("」");
+				facts.append("优惠 ").append(item.getCouponDiscount().toPlainString()).append(" 元");
+			}
+		}
+		if (items.size() > MAX_ORDER_ITEMS) facts.append("\n只显示前 ").append(MAX_ORDER_ITEMS).append(" 个订单项。");
+		return facts.toString();
+	}
+
+	private static String paymentStatus(Integer status) {
+		if (Integer.valueOf(1).equals(status)) return "已支付";
+		if (Integer.valueOf(0).equals(status)) return "未支付";
+		return "未知";
+	}
+
+	private static String orderStatus(Integer status) {
+		return status == null ? "未知" : ORDER_STATUS.getOrDefault(status, "未知");
+	}
+
+	public String queryCoupon(Long userId, boolean expiresThisWeek) {
+		LocalDateTime now = LocalDateTime.now();
+		return describeCoupons(couponUserService.getMyCoupons(userId, 0, null), expiresThisWeek, now);
+	}
+
+	static String describeCoupons(List<MyCouponVO> coupons, boolean expiresThisWeek, LocalDateTime now) {
+		LocalDateTime nextMonday = now.toLocalDate().with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atStartOfDay();
+		List<MyCouponVO> matching = coupons.stream()
+				.filter(coupon -> coupon.getExpireAt() != null && coupon.getExpireAt().isAfter(now))
+				.filter(coupon -> !expiresThisWeek || coupon.getExpireAt().isBefore(nextMonday))
+				.sorted(Comparator.comparing(MyCouponVO::getExpireAt))
+				.toList();
+		String period = expiresThisWeek ? "本周到期的" : "当前";
+		if (matching.isEmpty()) return "你" + period + "已领未用且有效的优惠券为 0 张。";
+
+		int limit = 8;
+		DateTimeFormatter expirationFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+		StringBuilder details = new StringBuilder("你").append(period).append("已领未用且有效的优惠券有 ")
+				.append(matching.size()).append(" 张。");
+		for (MyCouponVO coupon : matching.stream().limit(limit).toList()) {
+			String scope = Integer.valueOf(2).equals(coupon.getCouponType()) ? "订单券" : coupon.getScopeDesc();
+			if (StringUtils.hasText(scope) && StringUtils.hasText(coupon.getScopeName())) {
+				scope += "「" + coupon.getScopeName() + "」";
+			}
+			BigDecimal minimum = coupon.getMinAmount();
+			String threshold = minimum != null && minimum.signum() > 0
+					? "满 " + money(minimum) + " 元可用" : "无金额门槛";
+			details.append("\n- ").append(coupon.getName()).append(" · ").append(couponDiscount(coupon))
+					.append(" · ").append(threshold).append(" · ").append(StringUtils.hasText(scope) ? scope : "适用范围待核实")
+					.append(" · ").append(coupon.getExpireAt().format(expirationFormat)).append(" 到期");
+		}
+		if (matching.size() > limit) details.append("\n已列出最先到期的 ").append(limit).append(" 张，其余可在「我的券包」查看。");
+		return details.append("\n具体商品和订单能否使用，以结算页校验为准。").toString();
+	}
+
+	private static String couponDiscount(MyCouponVO coupon) {
+		if (Integer.valueOf(2).equals(coupon.getDiscountType())) {
+			return coupon.getDiscountRate() == null ? "折扣优惠" : money(coupon.getDiscountRate().multiply(BigDecimal.TEN)) + " 折";
+		}
+		return coupon.getDiscountAmount() == null ? "优惠金额待核实" : "减 " + money(coupon.getDiscountAmount()) + " 元";
+	}
+
+	private static String money(BigDecimal amount) {
+		return amount.stripTrailingZeros().toPlainString();
 	}
 
 	// 用户积分

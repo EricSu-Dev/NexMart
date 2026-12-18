@@ -7,6 +7,7 @@ import com.nex.nexmart.service.intf.product.ProductSpecService;
 import com.nex.nexmart.mapper.base.ProductSpecMapper;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -17,6 +18,11 @@ import java.util.stream.Collectors;
 */
 @Service
 public class ProductSpecServiceImpl extends ServiceImpl<ProductSpecMapper, ProductSpec> implements ProductSpecService{
+	@Override
+	public boolean hasDuplicateSpecNames(List<String> names) {
+		return names.size() > 1 && getBaseMapper().countDistinctSpecNames(names) != names.size();
+	}
+
 	@Override
 	public Map<Long,String> getSpecNameMap(Long productId){
 		if(productId==null){

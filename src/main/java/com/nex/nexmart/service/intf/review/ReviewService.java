@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.extension.service.IService;
 import com.nex.nexmart.common.PageResult;
 import com.nex.nexmart.model.dto.review.ReviewCommentCreateDTO;
 import com.nex.nexmart.model.dto.review.ReviewCreateDTO;
+import com.nex.nexmart.model.entity.order.OrderItem;
 import com.nex.nexmart.model.entity.review.Review;
 import com.nex.nexmart.model.vo.review.ReviewCommentVO;
 import com.nex.nexmart.model.vo.review.ReviewLikeVO;
@@ -14,6 +15,7 @@ import java.util.List;
 public interface ReviewService extends IService<Review> {
 
 	void createReview(ReviewCreateDTO dto, Long userId);
+	OrderItem requireReviewableOrderItem(Long orderItemId, Long productId, Long userId);
 
 	PageResult<ReviewVO> pageByProduct(Long productId, long current, long size, Long userId);
 

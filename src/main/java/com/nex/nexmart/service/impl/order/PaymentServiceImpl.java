@@ -293,10 +293,9 @@ public class PaymentServiceImpl extends ServiceImpl<PaymentMapper, Payment> impl
 		BigDecimal alreadyRefunded = payment.getRefundedAmount() == null
 				? BigDecimal.ZERO : payment.getRefundedAmount();
 		BigDecimal refundAmount = one.getActualRefundAmount();
-		if (refundAmount == null || refundAmount.signum() <= 0
-				|| alreadyRefunded.add(refundAmount).compareTo(payment.getAmount()) > 0) {
-			throw new BusinessException("退款金额超过剩余可退金额");
-		}
+		var items = orderItemService.lambdaQuery().eq(OrderItem::getOrderId, order.getId()).list();
+		BigDecimal limit = OrderRefundAmounts.limits(items, payment).getOrDefault(one.getOrderItemId(), BigDecimal.ZERO);
+		OrderRefundAmounts.requireAmount(refundAmount, limit.min(one.getExpectedRefundAmount()));
 		try {
 			AlipayTradeRefundRequest request = new AlipayTradeRefundRequest();
 			AlipayTradeRefundModel model = new AlipayTradeRefundModel();

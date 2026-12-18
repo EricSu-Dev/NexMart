@@ -15,6 +15,7 @@ import com.nex.nexmart.service.intf.product.ProductService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -58,8 +59,14 @@ public class ProductFavoriteServiceImpl extends ServiceImpl<ProductFavoriteMappe
 
 	@Override
 	public PageResult<FavoriteProductVO> getFavoritePage(Long userId, int page, int size, String keyword, Long categoryId) {
+		return getFavoritePage(userId, page, size, keyword, categoryId, null, null);
+	}
+
+	@Override
+	public PageResult<FavoriteProductVO> getFavoritePage(Long userId, int page, int size, String keyword, Long categoryId,
+	                                     LocalDateTime from, LocalDateTime before) {
 		Page<FavoriteProductVO> pageParam = new Page<>(page, size);
-		IPage<FavoriteProductVO> IPage = productFavoriteMapper.selectFavoritePage(pageParam, userId, keyword, categoryId);
+		IPage<FavoriteProductVO> IPage = productFavoriteMapper.selectFavoritePage(pageParam, userId, keyword, categoryId, from, before);
 		List<FavoriteProductVO> favoriteProductVOs = IPage.getRecords();
 		if (!favoriteProductVOs.isEmpty()) {
 			// 批量拿到所有 productId 和 categoryId

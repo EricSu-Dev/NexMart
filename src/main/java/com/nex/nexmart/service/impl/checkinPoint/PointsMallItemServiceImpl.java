@@ -1,6 +1,5 @@
 package com.nex.nexmart.service.impl.checkinPoint;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.nex.nexmart.common.constant.PointsChangeTypeConstant;
 import com.nex.nexmart.exception.BusinessException;
@@ -14,6 +13,7 @@ import com.nex.nexmart.model.entity.coupon.CouponUser;
 import com.nex.nexmart.model.vo.ExchangeResultVO;
 import com.nex.nexmart.model.vo.checkinPoint.PointsMallItemVO;
 import com.nex.nexmart.model.vo.checkinPoint.PointsMallVO;
+import com.nex.nexmart.model.vo.checkinPoint.PointsRedemptionVO;
 import com.nex.nexmart.service.intf.PointsMallItemService;
 import com.nex.nexmart.mapper.PointsMallItemMapper;
 import com.nex.nexmart.service.intf.checkinPoint.UserPointsService;
@@ -23,7 +23,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -138,6 +142,52 @@ public class PointsMallItemServiceImpl extends ServiceImpl<PointsMallItemMapper,
 	}
 
 	@Override
+	@Transactional(readOnly = true)
+	public PointsRedemptionVO getRedemptionOptions(Long userId) {
+		PointsMallVO mall = getUserMall(userId);
+		int balance = mall.getTotalPoints();
+		List<Long> couponIds = mall.getItems().stream()
+				.map(PointsMallItemVO::getCouponId).filter(Objects::nonNull).distinct().toList();
+		if (couponIds.isEmpty()) return new PointsRedemptionVO(balance, List.of());
+
+		Map<Long, Coupon> coupons = couponService.listByIds(couponIds).stream()
+				.collect(Collectors.toMap(Coupon::getId, Function.identity()));
+		Map<Long, Long> receivedCounts = new HashMap<>();
+		for (var row : couponUserMapper.countByUserAndCoupons(userId, couponIds)) {
+			receivedCounts.put(((Number) row.get("coupon_id")).longValue(), ((Number) row.get("cnt")).longValue());
+		}
+		LocalDateTime now = LocalDateTime.now();
+		List<PointsRedemptionVO.Option> options = mall.getItems().stream()
+				.filter(item -> coupons.containsKey(item.getCouponId()))
+				.map(item -> redemptionOption(item, coupons.get(item.getCouponId()), balance,
+						receivedCounts.getOrDefault(item.getCouponId(), 0L), now))
+				.toList();
+		return new PointsRedemptionVO(balance, options);
+	}
+
+	static PointsRedemptionVO.Option redemptionOption(PointsMallItemVO item, Coupon coupon, int balance,
+	                                                   long received, LocalDateTime now) {
+		String blocker = couponBlocker(coupon, now);
+		if (blocker == null) blocker = limitBlocker(coupon, received);
+		int missingPoints = Math.max(0, item.getPointsCost() - balance);
+		return new PointsRedemptionVO.Option(item.getId(), coupon.getName(), coupon.getDiscountAmount(),
+				coupon.getDiscountRate(), item.getPointsCost(), missingPoints, blocker == null && missingPoints == 0,
+				blocker, coupon.getReceiveStart());
+	}
+
+	private static String couponBlocker(Coupon coupon, LocalDateTime now) {
+		if (coupon == null || coupon.getStatus() != 1) return "券不存在或已下架";
+		if (coupon.getReceiveStart() != null && now.isBefore(coupon.getReceiveStart())) return "尚未开始兑换";
+		if (coupon.getReceiveEnd() != null && now.isAfter(coupon.getReceiveEnd())) return "已过兑换截止时间";
+		if (coupon.getTotal() != -1 && coupon.getRemained() <= 0) return "券已被领完";
+		return null;
+	}
+
+	private static String limitBlocker(Coupon coupon, long received) {
+		return received >= coupon.getPerLimit() ? "已达到该券领取上限" : null;
+	}
+
+	@Override
 	@Transactional
 	public ExchangeResultVO exchange(Long userId, Long itemId) {
 		// 1. 校验兑换项
@@ -146,22 +196,10 @@ public class PointsMallItemServiceImpl extends ServiceImpl<PointsMallItemMapper,
 			throw new BusinessException("兑换项不存在或已下架");
 		}
 
-		// 2. 校验券
 		Coupon coupon = couponService.getById(item.getCouponId());
-		if (coupon == null || coupon.getStatus() != 1) {
-			throw new BusinessException("券不存在或已下架");
-		}
-
-		// 3. 校验领取时间窗口
 		LocalDateTime now = LocalDateTime.now();
-		if (now.isBefore(coupon.getReceiveStart()) || now.isAfter(coupon.getReceiveEnd())) {
-			throw new BusinessException("该券不在领取时间范围内");
-		}
-
-		// 4. 校验券库存
-		if (coupon.getTotal() != -1 && coupon.getRemained() <= 0) {
-			throw new BusinessException("券已被领完");
-		}
+		String blocker = couponBlocker(coupon, now);
+		if (blocker != null) throw new BusinessException(blocker);
 
 		// 5. 校验每人限领
 		couponService.lambdaUpdate()
@@ -169,14 +207,9 @@ public class PointsMallItemServiceImpl extends ServiceImpl<PointsMallItemMapper,
 				.setSql("updated_at = updated_at")
 				.update();
 
-		long received = couponUserMapper.selectCount(
-				new LambdaQueryWrapper<CouponUser>()
-						.eq(CouponUser::getUserId, userId)
-						.eq(CouponUser::getCouponId, item.getCouponId())
-		);
-		if (received >= coupon.getPerLimit()) {
-			throw new BusinessException("已达到该券领取上限");
-		}
+		long received = couponUserMapper.countByUserAndCoupon(userId, item.getCouponId());
+		blocker = limitBlocker(coupon, received);
+		if (blocker != null) throw new BusinessException(blocker);
 
 		// 6. 扣减积分（原子操作，UPDATE WHERE 兜底）
 		int updated = userPointsMapper.deductPoints(userId, item.getPointsCost());

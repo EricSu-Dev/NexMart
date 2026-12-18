@@ -1,5 +1,6 @@
 package com.nex.nexmart.model.dto.product;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -24,15 +25,23 @@ public class ProductDTO {
     @DecimalMin(value = "0.01", message = "价格必须大于 0")
     private BigDecimal price;
 
-    @NotNull(message = "库存不能为空")
     @Min(value = 0, message = "库存不能为负数")
     private Integer stock;
+
+    @Min(value = 0, message = "原始库存不能为负数")
+    private Integer originalStock;
+
+    private List<@Valid SpecStockSnapshot> originalSpecStocks;
+
+    public record SpecStockSnapshot(@NotNull(message = "原始规格ID不能为空") Long id,
+                                    @NotNull(message = "原始规格库存不能为空")
+                                    @Min(value = 0, message = "原始规格库存不能为负数") Integer stock) {}
 
     private String coverUrl;
 
     private Integer status;
 
-	private List<ProductSpecDTO> productSpecList;
+	private List<@Valid ProductSpecDTO> productSpecList;
 
 	//前端不传递默认是0
 	private Integer hasSpec = 0; // 0=无规格 1=有规格

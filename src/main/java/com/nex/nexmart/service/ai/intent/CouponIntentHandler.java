@@ -18,6 +18,6 @@ public class CouponIntentHandler implements AiIntentHandler {
 
 	@Override
 	public String handle(IntentResult intentResult, Long userId) {
-		return aiContextService.queryCoupon(userId);
+		return aiContextService.queryCoupon(userId, intentResult.isCouponExpiresThisWeek());
 	}
 }

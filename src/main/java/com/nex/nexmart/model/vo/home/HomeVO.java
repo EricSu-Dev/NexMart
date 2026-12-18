@@ -7,7 +7,8 @@ import java.util.List;
 
 @Data
 public class HomeVO {
-	private List<ProductVO> hotSales;        // 热销商品
-	private List<ProductVO> newArrivals;     // 新品上市
-	private List<ProductVO> recommendations; // 为你推荐
+	private List<ProductVO> hotSales = List.of();
+	private List<ProductVO> newArrivals = List.of();
+	private List<ProductVO> recommendations = List.of();
+	private boolean personalizedRecommendations;
 }

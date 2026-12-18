@@ -7,6 +7,7 @@ import com.nex.nexmart.model.dto.order.OrderPreviewDTO;
 import com.nex.nexmart.model.vo.order.OrderPreviewVO;
 import com.nex.nexmart.model.vo.order.OrderVO;
 import com.nex.nexmart.security.SecurityUserDetails;
+import com.nex.nexmart.service.impl.order.CheckoutCouponAdviceService;
 import com.nex.nexmart.service.intf.order.OrderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -25,6 +26,7 @@ import org.springframework.web.bind.annotation.*;
 public class OrderController {
 
 	private final OrderService orderService;
+	private final CheckoutCouponAdviceService checkoutCouponAdviceService;
 
 	@Operation(summary = "提交订单")
 	@PostMapping("/create")
@@ -97,6 +99,13 @@ public class OrderController {
 		Long userId = userDetails.getUser().getId();
 		log.info("订单价格预览: userId={}", userId);
 		return Result.success(orderService.preview(userId, dto));
+	}
+
+	@PostMapping("/coupon-comparison")
+	@Operation(summary = "试算当前结算的用券方案和领券中心可领券")
+	public Result<CheckoutCouponAdviceService.Comparison> couponComparison(
+			@Valid @RequestBody OrderPreviewDTO dto, @AuthenticationPrincipal SecurityUserDetails userDetails) {
+		return Result.success(checkoutCouponAdviceService.compare(userDetails.getUser().getId(), dto));
 	}
 
 }
