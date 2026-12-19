@@ -2,6 +2,7 @@ package com.nex.nexmart.service.impl.review;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -31,11 +32,13 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -335,6 +338,7 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewMapper, Review> impleme
 	}
 
 	@Override
+	@Transactional
 	public void addComment(Long reviewId, ReviewCommentCreateDTO dto, Long userId) {
 		Review review = getById(reviewId);
 		if (review == null) {
@@ -342,8 +346,12 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewMapper, Review> impleme
 		}
 		Long parentId = dto.getParentId();
 		if (parentId != null) {
-			ReviewComment parent = reviewCommentService.getById(parentId);
-			if (parent == null || !Objects.equals(parent.getReviewId(), reviewId)) {
+			// 和删除使用同一行锁，避免回复写入已删除的父评论。
+			ReviewComment parent = reviewCommentService.lambdaQuery()
+					.eq(ReviewComment::getId, parentId)
+					.eq(ReviewComment::getReviewId, reviewId)
+					.last("FOR UPDATE").one();
+			if (parent == null) {
 				throw new BusinessException("回复的评论不存在");
 			}
 		}
@@ -414,22 +422,33 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewMapper, Review> impleme
 	}
 
 	@Override
+	@Transactional
 	public void deleteComment(Long reviewId, Long commentId, Long userId) {
 		ReviewComment one = reviewCommentService.lambdaQuery()
 				.eq(ReviewComment::getReviewId, reviewId)
 				.eq(ReviewComment::getUserId, userId)
 				.eq(ReviewComment::getId, commentId)
+				.last("FOR UPDATE")
 				.one();
 		if (one == null) {
 			throw new BusinessException("评论不存在");
 		}
-		//看有没有子评论
-		List<ReviewComment> list = reviewCommentService.lambdaQuery()
-				.eq(ReviewComment::getParentId, commentId).list();
-		if (list != null && !list.isEmpty()) {
-			List<Long> commentIdList = list.stream().map(ReviewComment::getId).collect(Collectors.toList());
-			reviewCommentService.removeByIds(commentIdList);
-			reviewCommentService.removeById(one);
+		Set<Long> ids = new HashSet<>();
+		ids.add(commentId);
+		List<Long> parents = List.of(commentId);
+		while (!parents.isEmpty()) {
+			parents = reviewCommentService.lambdaQuery()
+					.select(ReviewComment::getId)
+					.eq(ReviewComment::getReviewId, reviewId)
+					.in(ReviewComment::getParentId, parents)
+					.last("FOR UPDATE").list().stream()
+					.map(ReviewComment::getId).filter(ids::add).toList();
+		}
+		int deleted = reviewCommentService.getBaseMapper().delete(Wrappers.<ReviewComment>lambdaQuery()
+				.eq(ReviewComment::getReviewId, reviewId)
+				.in(ReviewComment::getId, ids));
+		if (deleted != ids.size()) {
+			throw new BusinessException("评论删除失败，请刷新后重试");
 		}
 	}
 }

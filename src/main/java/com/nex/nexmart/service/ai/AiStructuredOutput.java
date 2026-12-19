@@ -50,8 +50,17 @@ final class AiStructuredOutput implements CallAdvisor {
 	}
 
 	JsonNode call(ChatClient client, String system, String user) throws JsonProcessingException {
-		String reply = client.prompt().messages(new SystemMessage(system + "\n\n" + format), new UserMessage(user))
-				.advisors(validation, this).call().content();
+		return call(client, system, user, true);
+	}
+
+	JsonNode callOnce(ChatClient client, String system, String user) throws JsonProcessingException {
+		return call(client, system, user, false);
+	}
+
+	private JsonNode call(ChatClient client, String system, String user, boolean correctFormat)
+			throws JsonProcessingException {
+		var prompt = client.prompt().messages(new SystemMessage(system + "\n\n" + format), new UserMessage(user));
+		String reply = (correctFormat ? prompt.advisors(validation, this) : prompt.advisors(this)).call().content();
 		// 1.1.8 在耗尽纠正次数后仍返回最后的响应。
 		return reply == null || INVALID_OBJECT.equals(reply) ? null : TREE.readTree(reply);
 	}

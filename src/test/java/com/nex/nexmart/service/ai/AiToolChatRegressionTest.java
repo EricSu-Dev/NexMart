@@ -76,6 +76,72 @@ class AiToolChatRegressionTest {
 	private static final String PRIVATE_PHONE = "13800009999";
 
 	@Test
+	void securedMvcNormalCompletionKeepsTheSseProtocolAndSavesOnce() throws Exception {
+		try (var f = new Fixture(List.of(), false, false, false); var web = f.web(true)) {
+			f.finalText = "你好！";
+			String body = post(web, "?toolStatus=true", 31L, 7L, "你好");
+			assertEquals("你好！", sseAnswer(body));
+			assertEquals(1, f.writes.size());
+			assertEquals("你好！", history(web).get(1).path("content").asText());
+		}
+	}
+
+	@Test
+	void securedMvcToolCompletionKeepsProgressAndHistory() throws Exception {
+		try (var f = new Fixture(List.of(tool("shopping_cart")), false, false, false); var web = f.web(true)) {
+			String body = post(web, "?toolStatus=true", 31L, 7L, "帮我看购物车");
+			assertTrue(body.contains("event:tool_status"), body);
+			assertEquals(2, body.split("event:tool_status", -1).length - 1);
+			assertEquals(1, f.writes.size());
+			assertEquals(sseAnswer(body), history(web).get(1).path("content").asText());
+			assertEquals(List.of("cart:7"), f.lookups);
+		}
+	}
+
+	@Test
+	void securedMvcModelTimeoutAndSaveFailureEmitOneErrorWithoutSavedHistory() throws Exception {
+		try (var f = new Fixture(List.of(tool("shopping_cart")), false, true, false); var web = f.web(true)) {
+			assertFailureWithoutSave(post(web, "?toolStatus=true", 31L, 7L, "查询后超时"), f);
+		}
+		try (var f = new Fixture(List.of(), false, false, false); var web = f.web(true)) {
+			f.failSave = true;
+			assertFailureWithoutSave(post(web, "?toolStatus=true", 31L, 7L, "你好"), f);
+			assertEquals(1, f.saveAttempts);
+			assertEquals(0, history(web).size());
+		}
+	}
+
+	@Test
+	void securedMvcStillRejectsGuestInvalidTokenAndUserAccessToAdmin() throws Exception {
+		try (var f = new Fixture(List.of(), false, false, false); var web = f.web(true)) {
+			String base = "http://127.0.0.1:" + web.getWebServer().getPort();
+			for (String token : List.of("", "Bearer invalid")) {
+				var request = HttpRequest.newBuilder(URI.create(base + "/api/ai/chat"))
+						.header("Authorization", token).header("Content-Type", "application/json")
+						.POST(HttpRequest.BodyPublishers.ofString("{\"message\":\"你好\"}")).build();
+				assertEquals(401, HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString()).statusCode());
+			}
+			var admin = HttpRequest.newBuilder(URI.create(base + "/api/admin/isolated"))
+					.header("Authorization", "Bearer isolated-account").GET().build();
+			assertEquals(403, HttpClient.newHttpClient().send(admin, HttpResponse.BodyHandlers.ofString()).statusCode());
+			assertTrue(f.requests.isEmpty());
+			assertTrue(f.writes.isEmpty());
+		}
+	}
+
+	@Test
+	void ordinaryAssistantStillQueriesPointsAfterStandalonePopupRemoval() throws Exception {
+		try (var f = new Fixture(List.of(tool("points_balance")), false, false, false); var web = f.web(true)) {
+			f.finalText = "你当前有 110 积分。";
+			String body = post(web, "?toolStatus=true", 31L, 7L, "查询我的积分余额");
+			assertTrue(sseAnswer(body).contains("110"), body);
+			assertTrue(f.lastFacts().contains("110"));
+			assertEquals(List.of("points:7"), f.lookups);
+			assertEquals(1, f.writes.size());
+		}
+	}
+
+	@Test
 	void priceReplyUsesTheVerifiedQuoteWhenModelSkipsTheTool() throws Exception {
 		try (var f = new Fixture(List.of(), false, false, false); var web = f.web()) {
 			f.finalText = "这款耳机券后只要 9.99 元。";
@@ -760,6 +826,7 @@ class AiToolChatRegressionTest {
 		String body = JSON.createObjectNode().put("message", question).put("sessionId", session).toString();
 		var request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(8))
 				.header("Content-Type", "application/json").header("Accept", "text/event-stream")
+				.header("Authorization", "Bearer isolated-account")
 				.header("X-Test-User", user.toString()).POST(HttpRequest.BodyPublishers.ofString(body)).build();
 		var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
 		assertEquals(200, response.statusCode(), response.body());
@@ -770,6 +837,7 @@ class AiToolChatRegressionTest {
 	private static JsonNode history(AnnotationConfigServletWebServerApplicationContext web) throws Exception {
 		String url = "http://127.0.0.1:" + web.getWebServer().getPort() + "/api/ai/chat/history?sessionId=31";
 		var request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(8))
+				.header("Authorization", "Bearer isolated-account")
 				.header("X-Test-User", "7").GET().build();
 		var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
 		assertEquals(200, response.statusCode(), response.body());
@@ -800,6 +868,8 @@ class AiToolChatRegressionTest {
 		final AiChatService service;
 		final AiChatPersistenceService persistence;
 		volatile boolean failModel;
+		volatile boolean failSave;
+		volatile int saveAttempts;
 		volatile boolean failAfterTools;
 		volatile String toolPreamble;
 		volatile String toolPreambleTail;
@@ -906,6 +976,8 @@ class AiToolChatRegressionTest {
 					return recent;
 				}
 				@Override public void saveTurn(Long userId, Long sessionId, String question, String answer) {
+					saveAttempts++;
+					if (failSave) throw new IllegalStateException("isolated history save failure");
 					writes.add(userId + "/" + sessionId + "/" + answer);
 					history.add(message(1, question));
 					history.add(message(2, answer));
@@ -921,6 +993,10 @@ class AiToolChatRegressionTest {
 				}
 			};
 			var context = new AiContextService(null, null, null, null, null, null, null, null, null) {
+				@Override public String queryPoints(Long userId) {
+					lookups.add("points:" + userId);
+					return "当前积分余额：110 积分";
+				}
 				@Override Order findCurrentOrder(Long userId, Long orderId, boolean addressOnly) {
 					lookups.add("order:" + userId + ":" + orderId);
 					if (orderId != 71L || userId != 7L) return null;
@@ -982,7 +1058,8 @@ class AiToolChatRegressionTest {
 						lookups.add("cart:" + user);
 						if (cartUnavailable) throw new IllegalStateException("cart unavailable");
 						return "购物车事实 " + user;
-					}), new CategoryIntentHandler(categories), new AiIntentHandler() {
+					}), new CategoryIntentHandler(categories),
+					new com.nex.nexmart.service.ai.intent.PointsIntentHandler(context), new AiIntentHandler() {
 						@Override public String intent() { return "query_product"; }
 						@Override public String handle(IntentResult args, Long userId) {
 							lookups.add("product:" + args.getKeyword());
@@ -1017,8 +1094,38 @@ class AiToolChatRegressionTest {
 		}
 
 		AnnotationConfigServletWebServerApplicationContext web() {
+			return web(false);
+		}
+
+		AnnotationConfigServletWebServerApplicationContext web(boolean secured) {
 			var web = new AnnotationConfigServletWebServerApplicationContext();
 			web.register(LocalMvc.class);
+			if (secured) {
+				web.register(com.nex.nexmart.config.SecurityConfig.class);
+				web.registerBean(ObjectMapper.class, () -> JSON);
+				web.registerBean(com.nex.nexmart.security.JwtAuthenticationFilter.class, () -> {
+					var jwt = new com.nex.nexmart.security.JwtUtil() {
+						@Override public boolean validateToken(String token) { return "isolated-account".equals(token); }
+						@Override public Long getUserId(String token) { return 7L; }
+						@Override public String getRole(String token) { return "ROLE_USER"; }
+					};
+					var users = (com.nex.nexmart.mapper.base.UserMapper) Proxy.newProxyInstance(
+							User.class.getClassLoader(), new Class<?>[]{com.nex.nexmart.mapper.base.UserMapper.class},
+							(proxy, method, args) -> {
+								var user = new User(); user.setId(7L); user.setRole(0); user.setStatus(1); return user;
+							});
+					return new com.nex.nexmart.security.JwtAuthenticationFilter(jwt, users);
+				});
+				web.registerBean("securityHttpRegistration", org.springframework.boot.web.servlet.FilterRegistrationBean.class, () -> {
+					var registration = new org.springframework.boot.web.servlet.FilterRegistrationBean<>(
+							new org.springframework.web.filter.DelegatingFilterProxy("springSecurityFilterChain"));
+					registration.setDispatcherTypes(jakarta.servlet.DispatcherType.REQUEST, jakarta.servlet.DispatcherType.ASYNC,
+							jakarta.servlet.DispatcherType.ERROR);
+					registration.setAsyncSupported(true);
+					registration.setOrder(-100);
+					return registration;
+				});
+			}
 			var messages = (AiMessageService) Proxy.newProxyInstance(AiMessageService.class.getClassLoader(),
 					new Class<?>[]{AiMessageService.class}, (proxy, method, args) -> {
 						assertEquals("getHistory", method.getName());
@@ -1026,7 +1133,7 @@ class AiToolChatRegressionTest {
 						return List.copyOf(history);
 					});
 			web.registerBean(AiChatController.class, () -> new AiChatController(service, null, null, null, null, null, null,
-					null, null, null, null, null, messages, persistence, redis(), JSON));
+					null, null, null, null, messages, persistence, redis(), JSON));
 			web.refresh();
 			return web;
 		}

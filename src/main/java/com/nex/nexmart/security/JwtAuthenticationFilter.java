@@ -11,6 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.lang.NonNull;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -35,6 +36,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private static final String HEADER_NAME  = "Authorization";
     private static final String TOKEN_PREFIX = "Bearer ";
+    private final RequestAttributeSecurityContextRepository contextRepository = new RequestAttributeSecurityContextRepository();
 
 	//@NonNull 主要是为了解决空指针异常,请求、响应、过滤器链是核心组件,任何一个组件都不可以null
     @Override
@@ -68,7 +70,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                 userDetails.getAuthorities()
                         );
 
-                SecurityContextHolder.getContext().setAuthentication(authentication);
+                // MVC SSE completes on an ASYNC redispatch. Keep the verified identity
+                // on this request so that redispatch is authenticated without a session.
+                var context = SecurityContextHolder.createEmptyContext();
+                context.setAuthentication(authentication);
+                SecurityContextHolder.setContext(context);
+                contextRepository.saveContext(context, request, response);
                 log.debug("JWT 认证通过 → userId={}, username={}, role={}", userId, user.getUsername(), role);
 
             } catch (Exception e) {

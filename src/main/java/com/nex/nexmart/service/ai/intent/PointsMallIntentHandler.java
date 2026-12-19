@@ -26,7 +26,7 @@ public class PointsMallIntentHandler implements AiIntentHandler {
 
 	@Override
 	public String handle(IntentResult intentResult, Long userId, String question) {
-		return format(pointsMallService.advise(userId, null, question));
+		return format(pointsMallService.advise(userId, question));
 	}
 
 	public String queryFacts(Long userId, String keyword) {

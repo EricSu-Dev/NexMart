@@ -147,7 +147,7 @@ class HomeSectionAccessTest {
 		@Bean AiChatController aiChatController(HomeSectionService service, ObjectMapper json) {
 			var reasons = new AiHomeRecommendationService(service, null, json);
 			return new AiChatController(null, null, null, null, null, reasons, null, null,
-					null, null, null, null, null, null, null, json);
+					null, null, null, null, null, null, json);
 		}
 	}
 

@@ -23,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -121,49 +122,60 @@ public class PointsMallItemServiceImpl extends ServiceImpl<PointsMallItemMapper,
 	}
 
 	@Override
+	@Transactional(readOnly = true)
 	public PointsMallVO getUserMall(Long userId) {
-		// 查上架兑换项
-		List<PointsMallItemVO> items = baseMapper.selectItemsWithCoupon(null, null, 1);
-
-		// 过滤已过领取截止时间的券（receiveEnd 为 null 视为不限时，不过滤）
-		LocalDateTime now = LocalDateTime.now();
-		items = items.stream()
-				.filter(item -> item.getReceiveEnd() == null || item.getReceiveEnd().isAfter(now))
-				.collect(Collectors.toList());
-
-		// 查用户积分
-		UserPoints userPoints = userPointsService.lambdaQuery().eq(UserPoints::getUserId, userId).one();
-		int totalPoints = userPoints == null ? 0 : userPoints.getTotalPoints();
-
-		PointsMallVO vo = new PointsMallVO();
-		vo.setTotalPoints(totalPoints);
-		vo.setItems(items);
-		return vo;
+		return loadMall(userId).mall();
 	}
 
 	@Override
 	@Transactional(readOnly = true)
 	public PointsRedemptionVO getRedemptionOptions(Long userId) {
-		PointsMallVO mall = getUserMall(userId);
-		int balance = mall.getTotalPoints();
-		List<Long> couponIds = mall.getItems().stream()
-				.map(PointsMallItemVO::getCouponId).filter(Objects::nonNull).distinct().toList();
-		if (couponIds.isEmpty()) return new PointsRedemptionVO(balance, List.of());
+		MallSnapshot snapshot = loadMall(userId);
+		return new PointsRedemptionVO(snapshot.mall().getTotalPoints(), snapshot.options());
+	}
 
-		Map<Long, Coupon> coupons = couponService.listByIds(couponIds).stream()
+	private MallSnapshot loadMall(Long userId) {
+		LocalDateTime now = LocalDateTime.now();
+		List<PointsMallItemVO> items = baseMapper.selectItemsWithCoupon(null, null, 1).stream()
+				.filter(item -> item.getReceiveEnd() == null || !now.isAfter(item.getReceiveEnd()))
+				.toList();
+		UserPoints userPoints = userPointsService.lambdaQuery().eq(UserPoints::getUserId, userId).one();
+		int balance = userPoints == null ? 0 : userPoints.getTotalPoints();
+		PointsMallVO mall = new PointsMallVO();
+		mall.setTotalPoints(balance);
+		mall.setItems(items);
+
+		List<Long> couponIds = items.stream()
+				.map(PointsMallItemVO::getCouponId).filter(Objects::nonNull).distinct().toList();
+		Map<Long, Coupon> coupons = couponIds.isEmpty() ? Map.of() : couponService.listByIds(couponIds).stream()
 				.collect(Collectors.toMap(Coupon::getId, Function.identity()));
 		Map<Long, Long> receivedCounts = new HashMap<>();
-		for (var row : couponUserMapper.countByUserAndCoupons(userId, couponIds)) {
-			receivedCounts.put(((Number) row.get("coupon_id")).longValue(), ((Number) row.get("cnt")).longValue());
+		if (!couponIds.isEmpty()) {
+			for (var row : couponUserMapper.countByUserAndCoupons(userId, couponIds)) {
+				receivedCounts.put(((Number) row.get("coupon_id")).longValue(), ((Number) row.get("cnt")).longValue());
+			}
 		}
-		LocalDateTime now = LocalDateTime.now();
-		List<PointsRedemptionVO.Option> options = mall.getItems().stream()
-				.filter(item -> coupons.containsKey(item.getCouponId()))
-				.map(item -> redemptionOption(item, coupons.get(item.getCouponId()), balance,
-						receivedCounts.getOrDefault(item.getCouponId(), 0L), now))
-				.toList();
-		return new PointsRedemptionVO(balance, options);
+
+		List<PointsRedemptionVO.Option> options = new ArrayList<>();
+		for (PointsMallItemVO item : items) {
+			Coupon coupon = item.getCouponId() == null ? null : coupons.get(item.getCouponId());
+			if (coupon == null) {
+				item.setRedeemable(false);
+				item.setRedemptionReason("已下架");
+				continue;
+			}
+			var option = redemptionOption(item, coupon, balance,
+					receivedCounts.getOrDefault(item.getCouponId(), 0L), now);
+			item.setRedeemable(option.redeemable());
+			String reason = option.couponBlocker();
+			if (reason == null && !option.redeemable()) reason = "积分不足";
+			item.setRedemptionReason(reason);
+			options.add(option);
+		}
+		return new MallSnapshot(mall, options);
 	}
+
+	private record MallSnapshot(PointsMallVO mall, List<PointsRedemptionVO.Option> options) {}
 
 	static PointsRedemptionVO.Option redemptionOption(PointsMallItemVO item, Coupon coupon, int balance,
 	                                                   long received, LocalDateTime now) {
@@ -176,36 +188,31 @@ public class PointsMallItemServiceImpl extends ServiceImpl<PointsMallItemMapper,
 	}
 
 	private static String couponBlocker(Coupon coupon, LocalDateTime now) {
-		if (coupon == null || coupon.getStatus() != 1) return "券不存在或已下架";
-		if (coupon.getReceiveStart() != null && now.isBefore(coupon.getReceiveStart())) return "尚未开始兑换";
-		if (coupon.getReceiveEnd() != null && now.isAfter(coupon.getReceiveEnd())) return "已过兑换截止时间";
-		if (coupon.getTotal() != -1 && coupon.getRemained() <= 0) return "券已被领完";
+		if (coupon == null || !Objects.equals(coupon.getStatus(), 1)) return "已下架";
+		if (coupon.getReceiveStart() != null && now.isBefore(coupon.getReceiveStart())) return "尚未开始";
+		if (coupon.getReceiveEnd() != null && now.isAfter(coupon.getReceiveEnd())) return "已结束";
+		if (coupon.getTotal() != -1 && coupon.getRemained() <= 0) return "已抢光";
 		return null;
 	}
 
 	private static String limitBlocker(Coupon coupon, long received) {
-		return received >= coupon.getPerLimit() ? "已达到该券领取上限" : null;
+		return received >= coupon.getPerLimit() ? "已达领取上限" : null;
 	}
 
 	@Override
 	@Transactional
 	public ExchangeResultVO exchange(Long userId, Long itemId) {
 		// 1. 校验兑换项
-		PointsMallItem item = getById(itemId);
+		PointsMallItem item = lambdaQuery().eq(PointsMallItem::getId, itemId).last("FOR UPDATE").one();
 		if (item == null || item.getStatus() != 1) {
 			throw new BusinessException("兑换项不存在或已下架");
 		}
 
-		Coupon coupon = couponService.getById(item.getCouponId());
+		// 先锁券，再读取领取次数，确保并发兑换按最新领取记录和券状态校验。
+		Coupon coupon = couponService.lambdaQuery().eq(Coupon::getId, item.getCouponId()).last("FOR UPDATE").one();
 		LocalDateTime now = LocalDateTime.now();
 		String blocker = couponBlocker(coupon, now);
 		if (blocker != null) throw new BusinessException(blocker);
-
-		// 5. 校验每人限领
-		couponService.lambdaUpdate()
-				.eq(Coupon::getId, coupon.getId())
-				.setSql("updated_at = updated_at")
-				.update();
 
 		long received = couponUserMapper.countByUserAndCoupon(userId, item.getCouponId());
 		blocker = limitBlocker(coupon, received);
@@ -236,7 +243,7 @@ public class PointsMallItemServiceImpl extends ServiceImpl<PointsMallItemMapper,
 					.setSql("remained = remained - 1")
 					.update();
 			if (!stockUpdated) {
-				throw new BusinessException("Coupon stock is not enough");
+				throw new BusinessException("已抢光");
 			}
 		}
 
@@ -249,7 +256,9 @@ public class PointsMallItemServiceImpl extends ServiceImpl<PointsMallItemMapper,
 		couponUser.setExpireAt(expireAt);
 		couponUser.setCreatedAt(now);
 		couponUser.setUpdatedAt(now);
-		couponUserMapper.insert(couponUser);
+		if (couponUserMapper.insert(couponUser) != 1) {
+			throw new BusinessException("兑换失败，请重试");
+		}
 
 		// 11. 组装返回
 		ExchangeResultVO vo = new ExchangeResultVO();

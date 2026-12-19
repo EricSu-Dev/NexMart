@@ -18,7 +18,6 @@ import com.nex.nexmart.service.ai.AiCheckoutCouponService;
 import com.nex.nexmart.service.ai.AiHandoffService;
 import com.nex.nexmart.service.ai.AiHomeRecommendationService;
 import com.nex.nexmart.service.ai.AiPersonalProductSearchService;
-import com.nex.nexmart.service.ai.AiPointsMallService;
 import com.nex.nexmart.service.ai.AiPriceComparisonService;
 import com.nex.nexmart.service.ai.AiProductSearchService;
 import com.nex.nexmart.service.ai.AiReviewDraftService;
@@ -65,7 +64,6 @@ public class AiChatController {
 	private final AiHandoffService aiHandoffService;
 	private final AiHomeRecommendationService aiHomeRecommendationService;
 	private final AiPersonalProductSearchService aiPersonalProductSearchService;
-	private final AiPointsMallService aiPointsMallService;
 	private final AiProductSearchService aiProductSearchService;
 	private final AiPriceComparisonService aiPriceComparisonService;
 	private final AiReviewDraftService aiReviewDraftService;
@@ -180,17 +178,6 @@ public class AiChatController {
 		return Result.success(aiPriceComparisonService.analyze(id));
 	}
 
-	@PostMapping("/points-mall-advice")
-	@PreAuthorize("hasRole('USER')")
-	@Operation(summary = "查询积分商城兑换条件")
-	public Result<AiPointsMallService.Advice> pointsMallAdvice(
-			@Valid @RequestBody PointsMallAdviceRequest request,
-			@AuthenticationPrincipal SecurityUserDetails userDetails) {
-		Long userId = userDetails.getUser().getId();
-		checkRateLimit("NexMart:ai:points-mall:rate:" + userId);
-		return Result.success(aiPointsMallService.advise(userId, request.itemId(), request.question()));
-	}
-
 	@PostMapping("/review-summary/{productId}")
 	@Operation(summary = "总结商品近期买家评价")
 	public Result<AiReviewSummaryService.Summary> reviewSummary(@PathVariable @Positive Long productId,
@@ -246,7 +233,6 @@ public class AiChatController {
 	}
 	public record PersonalProductSearchRequest(@NotNull AiPersonalProductSearchService.Source source,
 	                                           @NotBlank @Size(max = 200) String question) {}
-	public record PointsMallAdviceRequest(@Positive Long itemId, @Size(max = 200) String question) {}
 	public record ReviewDraftRequest(@NotNull @Positive Long orderItemId, @NotNull @Positive Long productId,
 	                                 @NotNull @Min(1) @Max(5) @Digits(integer = 1, fraction = 0) BigDecimal rating) {}
 	public record SessionTitleRequest(@NotBlank @Size(max = AiChatPersistenceService.MAX_TITLE_LENGTH) String title) {}

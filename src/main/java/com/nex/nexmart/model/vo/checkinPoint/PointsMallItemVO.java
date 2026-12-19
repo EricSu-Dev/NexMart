@@ -1,5 +1,6 @@
 package com.nex.nexmart.model.vo.checkinPoint;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Data;
 
 import java.math.BigDecimal;
@@ -24,4 +25,9 @@ public class PointsMallItemVO {
 	private BigDecimal discountRate;
 	private Integer validDays;
 	private Integer total;
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	private Boolean redeemable;
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	private String redemptionReason;
 }

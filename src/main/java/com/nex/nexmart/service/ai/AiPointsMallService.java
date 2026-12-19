@@ -35,14 +35,10 @@ public class AiPointsMallService {
 	private final ChatClient chatClient;
 	private final ObjectMapper objectMapper;
 
-	public Advice advise(Long userId, Long itemId, String question) {
+	public Advice advise(Long userId, String question) {
 		var facts = pointsMallItemService.getRedemptionOptions(userId);
 		List<Option> options = facts.options();
 		int balance = facts.balance();
-		if (itemId != null) {
-			var selected = options.stream().filter(option -> itemId.equals(option.itemId())).toList();
-			return new Advice(balance, selected, selected.isEmpty() ? "这张券已不在积分商城的兑换列表中。" : null);
-		}
 		if (question == null || question.isBlank()) return available(balance, options, null);
 		if (options.isEmpty()) return new Advice(balance, List.of(), "积分商城暂无兑换项。");
 
