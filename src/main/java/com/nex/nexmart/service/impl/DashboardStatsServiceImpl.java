@@ -10,6 +10,8 @@ import com.nex.nexmart.model.entity.order.ReturnOrder;
 import com.nex.nexmart.model.vo.dashboard.DailyOrderStatsVO;
 import com.nex.nexmart.model.vo.dashboard.DailyRevenueStatsVO;
 import com.nex.nexmart.model.vo.dashboard.DashboardStatsVO;
+import com.nex.nexmart.model.vo.dashboard.OrderStatusStatsVO;
+import com.nex.nexmart.model.vo.dashboard.ProductSalesStatsVO;
 import com.nex.nexmart.service.intf.DashboardStatsService;
 import com.nex.nexmart.service.intf.UserService;
 import com.nex.nexmart.service.intf.order.OrderService;
@@ -60,5 +62,15 @@ public class DashboardStatsServiceImpl implements DashboardStatsService {
 
 	public List<DailyRevenueStatsVO> getDailyRevenueStats(int days) {
 		return orderMapper.getDailyRevenueStats(days);
+	}
+
+	@Override
+	public List<OrderStatusStatsVO> getOrderStatusStats(int days) {
+		return orderMapper.getOrderStatusStats(days);
+	}
+
+	@Override
+	public List<ProductSalesStatsVO> getTopProducts(int days) {
+		return orderMapper.getTopProducts(days);
 	}
 }

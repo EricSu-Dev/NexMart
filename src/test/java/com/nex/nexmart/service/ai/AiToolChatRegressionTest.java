@@ -1133,7 +1133,7 @@ class AiToolChatRegressionTest {
 						return List.copyOf(history);
 					});
 			web.registerBean(AiChatController.class, () -> new AiChatController(service, null, null, null, null, null, null,
-					null, null, null, null, messages, persistence, redis(), JSON));
+					null, null, null, messages, persistence, redis(), JSON));
 			web.refresh();
 			return web;
 		}

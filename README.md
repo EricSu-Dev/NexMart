@@ -1,6 +1,6 @@
-# NexMart 2.1.0 · AI 智能导购电商系统
+# NexMart 2.1.1 · AI 智能导购电商系统
 
-NexMart 将自然语言搜索、个性化推荐和购物助手接入商品浏览、结算及售后流程。用户可以先问“想买一副 300 元以内的耳机”，再说“预算再降 50”，打开实际商品比较价格，最后在结算页核对可用优惠。
+NexMart 将自然语言搜索、个性化推荐和购物助手接入商品浏览、结算及售后流程。用户可以先问“想买一副 300 元以内的耳机”，再说“预算再降 50”，打开实际商品查看价格，最后在结算页核对可用优惠。
 
 Spring Boot 3.5.11 · Java 21 · Spring AI 1.1.8 · MyBatis-Plus · MySQL · Redis · RabbitMQ · Vue 3
 
@@ -18,7 +18,6 @@ Spring Boot 3.5.11 · Java 21 · Spring AI 1.1.8 · MyBatis-Plus · MySQL · Red
 | --- | --- | --- |
 | “预算再降 50” | 合并历史筛选条件，校验分类、排序和预算，按有效促销价过滤后分页 | 没提到的条件保留，明确取消的条件清除。推荐只从当前页有效候选中选择 |
 | “为什么推荐这件商品？” | 按购买、收藏、浏览的分类偏好和候选销量评分，结合用户反馈调整顺序 | 后端确定商品和理由依据。缺少偏好时可按热度补位，手动选品保留运营顺序 |
-| 商品详情 → AI 选购分析 | 根据选中规格、本站有效价和可核对的商品事实生成选购建议 | 至少两个独立可信来源才展示参考区间。当前价不含个人券 |
 | “还有更合适的券吗？” | 核对持有券、可领取资格和候选方案，复用结算计价 | 展示已比较方案及不可用原因，不承诺遍历全部组合 |
 | “这单还能退吗？退款多久到账？” | 核验订单归属和售后资格，另行检索商城规则 | 区分退款申请、处理进度与实际到账，不推算银行到账时间 |
 
@@ -44,22 +43,15 @@ flowchart LR
 ```
 
 - **业务查询**　[助手服务](src/main/java/com/nex/nexmart/service/ai/AiChatService.java) 通过 Spring AI Tool Calling 调用[受限工具](src/main/java/com/nex/nexmart/service/ai/AiChatToolQueries.java)。账号由后端确定。明确的收货地址查询由本地处理，可同时回答购物车问题。
-- **结构化输出**　[输出校验](src/main/java/com/nex/nexmart/service/ai/AiStructuredOutput.java) 用于搜索、搜索推荐、个人记录查找、评价总结和比价。格式校验后还要核对候选编号、评价来源和业务取值。
+- **结构化输出**　[输出校验](src/main/java/com/nex/nexmart/service/ai/AiStructuredOutput.java) 用于搜索、搜索推荐、个人记录查找和评价总结。格式校验后还要核对候选编号、评价来源和业务取值。
 - **会话记忆**　每个会话可关联商品、订单或售后单。默认读取最近 10 轮。启用摘要后，满 15 轮时异步压缩最早 5 轮，后续按批推进，保留原始消息。若摘要与最近原话之间有缺口，暂不注入旧摘要。转人工草稿只取当前会话最近 5 轮。
 - **流式交付**　登录后调用 `POST /api/ai/chat?toolStatus=true`，传入 `{"sessionId":42,"message":"我现在还能领什么券？"}`，会话 ID 换成本人的实际值。正文分块为 JSON 字符串，`tool_status` 是独立事件。工具轮暂存正文，最终轮通过检查后再交付，首字可能较晚。保存成功后发送 `[DONE]`，生成或保存失败发送 `[ERROR]`。每位用户每分钟最多提问 10 次。JWT 身份在单次请求属性中保留，供 MVC SSE 结束时的异步分派继续鉴权，不创建 HTTP 会话。
 
-## AI 选购分析
+## 2.1.1 本地更新
 
-登录后在商品详情选择规格，点击一次请求 `POST /api/ai/product-price-analysis/{productId}`，请求体为 `{"specId":123}`；无规格发送 `{}`。页面加载不会自动搜索。后端自行查询商品和有效促销价，不接受前端报价或任意检索网址。旧站内比价接口保留兼容。
+商品详情保留规格、促销价、买家评价总结和「问 AI 助手」。普通助手仍可查询当前商品及本站报价。独立 AI 选购分析和旧站内比价入口已移除。
 
-- `SUPPORTED` / `SAME_PRODUCT`：至少两个独立可信同款报价才展示样本区间和报价来源。模型暂不可用时仍保留已核实报价。
-- `INSUFFICIENT` / `WEB_CONTEXT`：同款报价不足时，可使用同型号官方规格资料给选购建议。通过 `references` 单列实际采用的资料。
-- `INSUFFICIENT` 或 `UNAVAILABLE` / `PRODUCT_ONLY`：无可靠资料、未配置 Tavily 或联网失败时，资料充分可根据本站商品、所选规格和价格给建议。保护设施不可用或文案校验失败时仅给简短核对提示。频率超限返回 HTTP 429。
-- `status` 表示报价证据状态，`analysisBasis` 表示建议依据。后两层只展示本站价。发生外部检索时返回带时区的检索时间。
-
-报价不足时，模型依据筛选后的商品事实、所选规格和本站原价及当前价，自主撰写选购分析与购买建议。后端核对金额、关键参数和实际使用的资料编号，校验失败时给出简短的本站核对提示。事实校验覆盖结构和可识别的断言，个别场景推论仍需通过真实样本评估。
-
-搜索只读取少量摘要，不抓取结果页面。同款报价核对型号、规格、人民币单品售价及来源。公开资料目前只采纳可匹配的 OPPO、华为和 Apple 官网规格页，从摘要提取明确参数。有效同款解读缓存 24 小时，仅报价缓存 2 分钟，有效降级建议缓存 10 分钟，联网不可用或无有效建议时不缓存。缓存键包含商品、规格、目录描述及有效价，缓存命中保留原检索时间。外部搜索和解读共享 9 秒预算，每次最多各一次请求，前端请求超时为 20 秒。外部实际售价以来源页为准，个人券后价以结算页为准。
+购物车底部复用首页推荐，保留排序并排除已在购物车中的商品。分类页支持输入后自动搜索和价格筛选，券包筛选栏居中。管理端概览新增订单状态分布和热销商品 Top 5，随时间范围刷新。
 
 ## 交易与运营
 
@@ -101,7 +93,6 @@ SOURCE src/main/resources/sql/ai_knowledge_seed.sql;
 | MySQL 与身份认证 | `DB_HOST`、`DB_USERNAME`、`DB_PASSWORD`、`JWT_SECRET` |
 | Redis 与 RabbitMQ | `REDIS_HOST`、`RABBITMQ_HOST`、`RABBITMQ_USERNAME`、`RABBITMQ_PASSWORD`。Redis 启用密码时设置 `SPRING_DATA_REDIS_PASSWORD` |
 | 对话与规则向量 | `DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY`。摘要另设开关 |
-| 可选同款价格搜索 | `TAVILY_API_KEY`，仅后端读取。未配置时联网状态为 `UNAVAILABLE`，资料充分时仍可给本站商品建议 |
 | 阿里云 OSS | `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`，同时核对 endpoint 和 bucket |
 | 支付宝沙箱 | `ALIPAY_APP_ID`、`ALIPAY_PRIVATE_KEY`、`ALIPAY_PUBLIC_KEY`、`ALIPAY_SELLER_ID`、`ALIPAY_NOTIFY_URL` |
 

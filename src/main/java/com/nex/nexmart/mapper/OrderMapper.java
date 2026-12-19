@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.nex.nexmart.model.entity.order.Order;
 import com.nex.nexmart.model.vo.dashboard.DailyOrderStatsVO;
 import com.nex.nexmart.model.vo.dashboard.DailyRevenueStatsVO;
+import com.nex.nexmart.model.vo.dashboard.OrderStatusStatsVO;
+import com.nex.nexmart.model.vo.dashboard.ProductSalesStatsVO;
 import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
@@ -19,6 +21,10 @@ public interface OrderMapper extends BaseMapper<Order> {
 	List<DailyOrderStatsVO> getDailyOrderStats(@Param("days") int days);
 
 	List<DailyRevenueStatsVO> getDailyRevenueStats(@Param("days") int days);
+
+	List<OrderStatusStatsVO> getOrderStatusStats(@Param("days") int days);
+
+	List<ProductSalesStatsVO> getTopProducts(@Param("days") int days);
 
 	long countByUserAndSeckillItem(@Param("userId") Long userId, @Param("seckillItemId") Long seckillItemId);
 

@@ -20,6 +20,27 @@
         ORDER BY date ASC
     </select>
 
+    <select id="getOrderStatusStats" resultType="com.nex.nexmart.model.vo.dashboard.OrderStatusStatsVO">
+        SELECT status, COUNT(*) AS orderCount
+        FROM `order`
+        WHERE created_at >= DATE_SUB(NOW(), INTERVAL #{days} DAY)
+        GROUP BY status
+        ORDER BY status ASC
+    </select>
+
+    <select id="getTopProducts" resultType="com.nex.nexmart.model.vo.dashboard.ProductSalesStatsVO">
+        SELECT oi.product_id AS productId,
+               MAX(oi.product_name) AS productName,
+               SUM(oi.quantity) AS quantity
+        FROM order_item oi
+        INNER JOIN `order` o ON o.id = oi.order_id
+        WHERE o.status IN (2, 3, 4)
+        AND o.created_at >= DATE_SUB(NOW(), INTERVAL #{days} DAY)
+        GROUP BY oi.product_id
+        ORDER BY quantity DESC, oi.product_id ASC
+        LIMIT 5
+    </select>
+
     <select id="countByUserAndSeckillItem" resultType="long">
         SELECT COUNT(*)
         FROM `order`

@@ -3,10 +3,8 @@ package com.nex.nexmart.controller.user.product;
 import com.nex.nexmart.common.constant.UserRoleConstants;
 import com.nex.nexmart.common.PageResult;
 import com.nex.nexmart.common.Result;
-import com.nex.nexmart.model.vo.product.ProductPriceComparisonVO;
 import com.nex.nexmart.model.vo.product.ProductVO;
 import com.nex.nexmart.security.SecurityUserDetails;
-import com.nex.nexmart.service.impl.product.ProductPriceComparisonService;
 import com.nex.nexmart.service.intf.product.ProductService;
 import com.nex.nexmart.service.intf.product.SearchService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -29,7 +27,6 @@ public class ProductController {
 
 	private final ProductService productService;
 	private final SearchService searchService;
-	private final ProductPriceComparisonService productPriceComparisonService;
 
 	@Operation(summary = "分页查询商品（公开）")
 	@GetMapping("/page")
@@ -69,9 +66,4 @@ public class ProductController {
 		return Result.success(productService.getProductDetail(id));
 	}
 
-	@Operation(summary = "查询同类商品价格参考（公开）")
-	@GetMapping("/{id}/price-comparison")
-	public Result<ProductPriceComparisonVO> priceComparison(@PathVariable Long id) {
-		return Result.success(productPriceComparisonService.compare(id));
-	}
 }

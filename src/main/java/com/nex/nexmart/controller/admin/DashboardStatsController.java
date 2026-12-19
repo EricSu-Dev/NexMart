@@ -4,6 +4,8 @@ import com.nex.nexmart.common.Result;
 import com.nex.nexmart.model.vo.dashboard.DailyOrderStatsVO;
 import com.nex.nexmart.model.vo.dashboard.DailyRevenueStatsVO;
 import com.nex.nexmart.model.vo.dashboard.DashboardStatsVO;
+import com.nex.nexmart.model.vo.dashboard.OrderStatusStatsVO;
+import com.nex.nexmart.model.vo.dashboard.ProductSalesStatsVO;
 import com.nex.nexmart.service.intf.DashboardStatsService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -41,5 +43,19 @@ public class DashboardStatsController {
 	public Result<List<DailyRevenueStatsVO>> getRevenueTrend(
 			@RequestParam(defaultValue = "30") int days) {
 		return Result.success(dashboardStatsService.getDailyRevenueStats(days));
+	}
+
+	@GetMapping("/order-status-stats")
+	@Operation(summary = "获取订单状态分布数据")
+	public Result<List<OrderStatusStatsVO>> getOrderStatusStats(
+			@RequestParam(defaultValue = "30") int days) {
+		return Result.success(dashboardStatsService.getOrderStatusStats(days));
+	}
+
+	@GetMapping("/top-products")
+	@Operation(summary = "获取热销商品排行数据")
+	public Result<List<ProductSalesStatsVO>> getTopProducts(
+			@RequestParam(defaultValue = "30") int days) {
+		return Result.success(dashboardStatsService.getTopProducts(days));
 	}
 }

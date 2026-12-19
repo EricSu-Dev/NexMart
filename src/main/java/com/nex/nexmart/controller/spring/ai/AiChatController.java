@@ -18,7 +18,6 @@ import com.nex.nexmart.service.ai.AiCheckoutCouponService;
 import com.nex.nexmart.service.ai.AiHandoffService;
 import com.nex.nexmart.service.ai.AiHomeRecommendationService;
 import com.nex.nexmart.service.ai.AiPersonalProductSearchService;
-import com.nex.nexmart.service.ai.AiPriceComparisonService;
 import com.nex.nexmart.service.ai.AiProductSearchService;
 import com.nex.nexmart.service.ai.AiReviewDraftService;
 import com.nex.nexmart.service.ai.AiReviewSummaryService;
@@ -65,7 +64,6 @@ public class AiChatController {
 	private final AiHomeRecommendationService aiHomeRecommendationService;
 	private final AiPersonalProductSearchService aiPersonalProductSearchService;
 	private final AiProductSearchService aiProductSearchService;
-	private final AiPriceComparisonService aiPriceComparisonService;
 	private final AiReviewDraftService aiReviewDraftService;
 	private final AiReviewSummaryService aiReviewSummaryService;
 	private final AiMessageService aiMessageService;
@@ -168,14 +166,6 @@ public class AiChatController {
 		Long userId = userDetails.getUser().getId();
 		checkRateLimit("NexMart:ai:personal-product-search:rate:" + userId);
 		return Result.success(aiPersonalProductSearchService.search(userId, request.source(), request.question()));
-	}
-
-	@PostMapping("/product-price-comparison/{id}")
-	@Operation(summary = "解读站内商品比价结果")
-	public Result<AiPriceComparisonService.Analysis> analyzePrice(@PathVariable Long id,
-	                                                            @AuthenticationPrincipal SecurityUserDetails userDetails) {
-		checkRateLimit("NexMart:ai:price-comparison:rate:" + userDetails.getUser().getId());
-		return Result.success(aiPriceComparisonService.analyze(id));
 	}
 
 	@PostMapping("/review-summary/{productId}")

@@ -61,7 +61,7 @@ class PromotionPriceSearchTest {
 			var search = new AiProductSearchService(model, new ObjectMapper(), catalog.categories, catalog.products);
 			var filters = search.interpret("漫步者耳机", null).filters();
 			assertEquals("漫步者耳机", filters.keyword());
-			var controller = new ProductController(catalog.products, quietSearch(), null);
+			var controller = new ProductController(catalog.products, quietSearch());
 			var page = controller.page(1, 1, filters.keyword(), filters.categoryId(), null, null,
 					"price", "asc", true, true, null).getData();
 			assertEquals(List.of(1L), ids(page.getRecords()));
@@ -213,7 +213,7 @@ class PromotionPriceSearchTest {
 						searchEvents.add((String) args[0]);
 						return null;
 					});
-			var controller = new ProductController(catalog.products, search, null);
+			var controller = new ProductController(catalog.products, search);
 			for (String order : List.of("asc", "desc")) {
 				var found = new ArrayList<Long>();
 				for (long current = 1; current <= 4; current++) {
