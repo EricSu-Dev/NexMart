@@ -47,15 +47,16 @@ class SearchHotKeywordsTest {
 	}
 
 	@Test
-	void backfillsWithLowerRankedValidCandidatesAndLimitsToFive() {
-		var candidates = List.of("手机", "手机壳", "甲", "乙", "丙", "丁", "戊", "己");
+	void backfillsWithLowerRankedValidCandidatesAndLimitsToNine() {
+		var candidates = List.of("手机", "手机壳", "甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸");
 		var redis = new StubRedis(candidates);
 		var service = new SearchServiceImpl(redis, productMapper(new AtomicInteger(), new ArrayList<>(), List.of(
 				product("甲款耳机"), product("乙款耳机"), product("丙款耳机"),
-				product("丁款耳机"), product("戊款耳机"), product("己款耳机")
+				product("丁款耳机"), product("戊款耳机"), product("己款耳机"),
+				product("庚款耳机"), product("辛款耳机"), product("壬款耳机"), product("癸款耳机")
 		)));
 
-		assertEquals(List.of("甲", "乙", "丙", "丁", "戊"), service.getHotKeywords());
+		assertEquals(List.of("甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬"), service.getHotKeywords());
 		assertEquals(0, redis.mutationCalls);
 	}
 

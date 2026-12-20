@@ -27,7 +27,7 @@ public class SearchServiceImpl implements SearchService {
 	private final ProductMapper productMapper;
 	private static final String HOT_KEY = "NexMart:search:hot";
 	private static final int MAX_KEYWORD_LENGTH = 33;
-	private static final int HOT_KEYWORD_LIMIT = 5;
+	private static final int HOT_KEYWORD_LIMIT = 9;
 	private static final int HOT_KEYWORD_CANDIDATES = 50;
 
 	@Override

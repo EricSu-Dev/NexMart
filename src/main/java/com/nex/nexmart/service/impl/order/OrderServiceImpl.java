@@ -337,11 +337,16 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
 	@Override
 	public PageResult<OrderVO> OrdersPage(long current, long size, Long userId, Integer status, String keyword) {
-		// 1. 查分页订单（1次）
+		// 1. 查分页订单（1次）：关键字匹配订单号，或订单内任一商品名称
+		String trimmedKeyword = keyword == null ? null : keyword.trim();
+		boolean hasKeyword = trimmedKeyword != null && !trimmedKeyword.isEmpty();
 		Page<Order> page = lambdaQuery()
 				.eq(userId!=null,Order::getUserId, userId)
 				.eq(status != null, Order::getStatus, status)
-				.eq(keyword != null, Order::getOrderNo, keyword)
+				.and(hasKeyword, wrapper -> wrapper
+						.eq(Order::getOrderNo, trimmedKeyword)
+						.or()
+						.apply("EXISTS (SELECT 1 FROM order_item oi WHERE oi.order_id = `order`.id AND oi.product_name LIKE CONCAT('%', {0}, '%'))", trimmedKeyword))
 				.orderByDesc(Order::getCreatedAt)
 				.page(new Page<>(current, size));
 		List<Order> orders = page.getRecords();

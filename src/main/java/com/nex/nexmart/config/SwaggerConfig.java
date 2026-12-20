@@ -19,7 +19,7 @@ public class SwaggerConfig {
             .info(new Info()
                 .title("NexMart API")
                 .description("NexMart 电商系统接口文档")
-                .version("2.1.1")
+                .version("2.2.0")
             )
 		    //Swagger 页面右上角会出现一个 “Authorize”（一把小锁）按钮。你只需要登录一次，把 Token 粘贴进去，
 		    // 之后在网页上测试的所有接口都会自动带上这个 Token。
