@@ -1088,3 +1088,19 @@ UNLOCK TABLES;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
 -- Dump completed on 2026-04-22 15:41:38
+
+-- Initialize current seckill columns after the historical demo rows have been imported.
+-- Apply before starting the new backend. Preserve NULL on unaudited historical rows.
+ALTER TABLE seckill_item ADD COLUMN reservation_id varchar(36) DEFAULT NULL COMMENT 'Current product stock reservation';
+ALTER TABLE seckill_item ADD COLUMN stock_settled tinyint DEFAULT NULL COMMENT 'NULL means legacy or no reservation';
+
+ALTER TABLE `order` ADD COLUMN seckill_activity_id bigint DEFAULT NULL;
+ALTER TABLE `order` ADD COLUMN seckill_reservation_id varchar(36) DEFAULT NULL;
+CREATE INDEX idx_order_seckill_item_status ON `order` (seckill_item_id, status);
+CREATE INDEX idx_order_seckill_activity_status ON `order` (seckill_activity_id, status);
+CREATE INDEX idx_order_seckill_reservation_user ON `order` (seckill_reservation_id, user_id, status);
+
+-- Initialize seckill coupon consume idempotency after the historical demo rows have been imported.
+-- Existing coupon_user rows keep NULL; MySQL unique indexes allow multiple NULL values.
+ALTER TABLE coupon_user ADD COLUMN seckill_message_id varchar(36) DEFAULT NULL COMMENT 'Seckill coupon message id for consume idempotency';
+CREATE UNIQUE INDEX uk_coupon_user_seckill_message ON coupon_user (seckill_message_id);

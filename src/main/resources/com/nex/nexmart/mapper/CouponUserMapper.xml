@@ -21,4 +21,17 @@
         </foreach>
         GROUP BY coupon_id
     </select>
+
+    <select id="selectBySeckillMessageId" resultType="com.nex.nexmart.model.entity.coupon.CouponUser">
+        SELECT id, user_id, coupon_id, coupon_type, status, received_at, expire_at,
+               used_at, order_id, order_item_id, created_at, updated_at
+        FROM coupon_user
+        WHERE seckill_message_id = #{messageId}
+        LIMIT 1
+    </select>
+
+    <insert id="insertSeckillCouponUser">
+        INSERT INTO coupon_user (user_id, coupon_id, coupon_type, status, expire_at, seckill_message_id)
+        VALUES (#{cu.userId}, #{cu.couponId}, #{cu.couponType}, #{cu.status}, #{cu.expireAt}, #{messageId})
+    </insert>
 </mapper>

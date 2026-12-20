@@ -342,7 +342,9 @@ class ProductEditingRegressionTest {
 				new Class<?>[]{SeckillItemMapper.class}, (p, method, args) -> {
 					assertEquals("selectReservedProductItem", method.getName());
 					assertEquals(10L, args[0]);
-					return ((Collection<?>) args[1]).stream().anyMatch(reservedSpecs::contains) ? 50L : null;
+					Collection<?> specIds = (Collection<?>) args[1];
+					boolean reserved = specIds.isEmpty() ? !reservedSpecs.isEmpty() : specIds.stream().anyMatch(reservedSpecs::contains);
+					return reserved ? 50L : null;
 				});
 		final ProductServiceImpl service = new ProductServiceImpl(categories, specs, promotions, null, orderItems, seckillItems) {
 			@Override public Product getById(Serializable id) { return product; }

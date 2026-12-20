@@ -32,8 +32,9 @@ public class SeckillItemController {
 	public Result<PageResult<SeckillProductItemVO>> productList
 			(Integer current, Integer size,
 			 @RequestParam(required = false, defaultValue = "false") Boolean onlyUnbound,
-			 @RequestParam(required = false) Long activityId) {
-		return Result.success(seckillItemService.productList(current, size, onlyUnbound, activityId));
+			 @RequestParam(required = false) Long activityId,
+			 @RequestParam(defaultValue = "false") boolean bindingCandidates) {
+		return Result.success(seckillItemService.productList(current, size, onlyUnbound, activityId, bindingCandidates));
 	}
 
 	@GetMapping("/coupon/list")
@@ -41,8 +42,9 @@ public class SeckillItemController {
 	public Result<PageResult<SeckillCouponItemVO>> couponList
 			(Integer current, Integer size,
 			 @RequestParam(required = false, defaultValue = "false") Boolean onlyUnbound,
-			 @RequestParam(required = false) Long activityId) {
-		return Result.success(seckillItemService.couponList(current, size, onlyUnbound, activityId));
+			 @RequestParam(required = false) Long activityId,
+			 @RequestParam(defaultValue = "false") boolean bindingCandidates) {
+		return Result.success(seckillItemService.couponList(current, size, onlyUnbound, activityId, bindingCandidates));
 	}
 
 	@PostMapping

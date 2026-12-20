@@ -18,6 +18,8 @@ import com.nex.nexmart.model.dto.seckill.BindSeckillItemDTO;
 import com.nex.nexmart.model.entity.seckill.SeckillActivity;
 import com.nex.nexmart.model.entity.seckill.SeckillItem;
 import com.nex.nexmart.model.entity.coupon.Coupon;
+import com.nex.nexmart.model.entity.order.Order;
+import com.nex.nexmart.model.entity.order.OrderItem;
 import com.nex.nexmart.model.entity.product.Product;
 import com.nex.nexmart.model.entity.product.ProductSpec;
 import com.nex.nexmart.model.vo.seckill.SeckillCouponItemVO;
@@ -28,12 +30,16 @@ import com.nex.nexmart.service.intf.seckill.SeckillItemService;
 import com.nex.nexmart.mapper.SeckillItemMapper;
 import com.nex.nexmart.service.intf.coupon.CouponService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -45,6 +51,7 @@ import java.util.stream.Collectors;
 *  针对表【seckill_item(秒杀商品表)】的数据库操作Service实现
 *  2026-04-13 16:10:37
 */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, SeckillItem> implements SeckillItemService {
@@ -55,23 +62,24 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 	private final OrderMapper orderMapper;
 	private final CouponUserMapper couponUserMapper;
 	private final ProductSpecService productSpecService;
-	private final SeckillActivityMapper seckillActivityMapper;
+	private final TransactionTemplate transactionTemplate;
 	private final RedisTemplate<String,String> redisTemplate;
 
 	private static final DefaultRedisScript<Long> RELEASE_LOCK_SCRIPT =
 			new DefaultRedisScript<>(RedisSeckillConstants.RELEASE_LOCK_SCRIPT, Long.class);
 
 	@Override
-	public PageResult<SeckillProductItemVO> productList(Integer current, Integer size, Boolean onlyUnbound,Long activityId) {
+	public PageResult<SeckillProductItemVO> productList(Integer current, Integer size, Boolean onlyUnbound, Long activityId, boolean bindingCandidates) {
 		Page<SeckillProductItemVO> pageParam = new Page<>(current, size);
-		IPage<SeckillProductItemVO> IPage = baseMapper.productList(pageParam, onlyUnbound, activityId);
+		IPage<SeckillProductItemVO> IPage = baseMapper.productList(pageParam, onlyUnbound, activityId, bindingCandidates);
 		return PageResult.of(IPage);
 	}
 
 	@Override
-	public PageResult<SeckillCouponItemVO> couponList(Integer current, Integer size, Boolean onlyUnbound,Long activityId) {
+	public PageResult<SeckillCouponItemVO> couponList(Integer current, Integer size, Boolean onlyUnbound, Long activityId, boolean bindingCandidates) {
 		Page<SeckillCouponItemVO> pageParam = new Page<>(current, size);
-		IPage<SeckillCouponItemVO> IPage = baseMapper.couponList(pageParam, onlyUnbound, activityId);
+		LocalDateTime bindingAt = bindingCandidates ? LocalDateTime.now() : null;
+		IPage<SeckillCouponItemVO> IPage = baseMapper.couponList(pageParam, onlyUnbound, activityId, bindingAt);
 		return PageResult.of(IPage);
 	}
 
@@ -139,23 +147,42 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 	}
 
 	@Override
-	@Transactional
+	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public void removeItem(Long id) {
-		// 进行中活动的商品不允许删除，按需加校验
-		SeckillItem item = getById(id);
+		SeckillItem item = lockItem(id);
 		if (item == null) throw new BusinessException("秒杀项不存在");
 		if (item.getActivityId() != null) throw new BusinessException("请先解除活动绑定后再删除秒杀项");
-		if (item.getStatus().equals(2)) {
+		if (Objects.equals(item.getItemType(), 1)) {
+			ensureNoOrderWork(item);
+			if (Objects.equals(item.getStatus(), 1)) throw new BusinessException("请先下架秒杀商品再删除");
+		} else if (Objects.equals(item.getStatus(), 2)) {
 			throw new BusinessException("上架的商品不允许删除,请先下架");
 		}
-		removeById(id);
-		//清除领取渠道
-		couponService.lambdaUpdate().eq(Coupon::getId, item.getCouponId()).set(Coupon::getReceiveChannel,null).update();
+		if (!removeById(id)) throw new BusinessException("秒杀项删除失败，请刷新后重试");
+		if (item.getCouponId() != null) {
+			couponService.lambdaUpdate().eq(Coupon::getId, item.getCouponId()).set(Coupon::getReceiveChannel, null).update();
+		}
 	}
 
 	@Override
+	public SeckillItem lockItem(Long id) {
+		return baseMapper.selectForUpdate(id);
+	}
+
+	private void ensureNoOrderWork(SeckillItem item) {
+		if (orderMapper.selectUnfinishedSeckillOrder(item.getId()) != null) {
+			throw new BusinessException("秒杀项还有待付款、待发货或待收货订单，请处理完这些订单后再操作");
+		}
+		if (item.getReservationId() != null && redisTemplate.opsForHash()
+				.size(RedisSeckillConstants.SECKILL_PRODUCT_PENDING + item.getReservationId()) > 0) {
+			throw new BusinessException("秒杀项还有正在处理的抢购请求，请稍后重试");
+		}
+	}
+
+	@Override
+	@Transactional
 	public void updateItem(Long id, BigDecimal seckillPrice,Integer perLimit){
-		SeckillItem item = getById(id);
+		SeckillItem item = lockItem(id);
 		if (item == null) throw new BusinessException("秒杀商品不存在");
 		if(item.getActivityId()!=null){
 			throw new BusinessException("已绑定活动商品不允许修改,请先解除绑定");
@@ -178,198 +205,164 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 	}
 
 	@Override
+	@Transactional
 	public void updateStatus(Long id, Integer status) {
-		SeckillItem item = getById(id);
+		SeckillItem item = lockItem(id);
 		if (item == null) throw new BusinessException("秒杀商品不存在");
-		item.setStatus(status);
-		updateById(item);
-		// 清除缓存
-		if(item.getActivityId()!=null) {
-			if (item.getItemType() == 1) {
-				redisTemplate.delete(RedisSeckillConstants.SECKILL_PRODUCT_LIST + item.getActivityId());
-			} else if (item.getItemType() == 2) {
-				redisTemplate.delete(RedisSeckillConstants.SECKILL_COUPON_LIST + item.getActivityId());
-			}
+		if (!lambdaUpdate().eq(SeckillItem::getId, id).set(SeckillItem::getStatus, status).update()) {
+			throw new BusinessException("秒杀项状态更新失败");
 		}
+		if (item.getActivityId() != null) invalidateItems(item.getItemType(), item.getActivityId());
 	}
 
-
-
-
 	@Override
-	@Transactional
+	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public void bindActivity(BindSeckillItemDTO dto) {
-		// 查活动时间
-		SeckillActivity activity = activityMapper.selectById(dto.getActivityId());
-		if (activity == null) throw new RuntimeException("活动不存在");
-
-		if (!dto.getItemIds().isEmpty()) {
-			List<SeckillItem> items = listByIds(dto.getItemIds());
-			// 校验状态
-			List<String> disabledItems = items.stream()
-					.filter(i -> i.getStatus() == 2)
-					.map(i -> String.valueOf(i.getId()))
-					.toList();
-			if (!disabledItems.isEmpty()) {
-				throw new RuntimeException("以下秒杀项已下架，无法绑定：" + String.join(",", disabledItems));
-			}
-			List<String> hasBound = items.stream()
-					.filter(i -> i.getActivityId() != null)
-					.map(i -> String.valueOf(i.getId()))
-					.toList();
-			if (!hasBound.isEmpty()) {
-				throw new RuntimeException("以下秒杀项已绑定其他活动，无法绑定：" + String.join(",", hasBound));
-			}
-
-			if(activity.getActivityType()==1){
-				List<String> couponActivity = items.stream().filter(i -> i.getItemType() == 2)
-						.map(i -> String.valueOf(i.getCouponId()))
-						.toList();
-				if(!couponActivity.isEmpty()){
-					throw new RuntimeException("秒杀项中包含以下订单券:"+String.join(",", couponActivity)+"，请选择商品秒杀项");
-				}
-			}
-
-			if(activity.getActivityType()==2){
-				List<String> productActivity = items.stream().filter(i -> i.getItemType() == 1)
-						.map(i -> String.valueOf(i.getProductId()))
-						.toList();
-				if(!productActivity.isEmpty()){
-					throw new RuntimeException("秒杀项中包含以下商品:"+String.join(",", productActivity)+"，请选择订单券秒杀项");
-				}
-
-				// 校验券类型的秒杀项时间是否合法
-				List<Long> couponIds = items.stream()
-						.filter(i -> i.getItemType() == 2)
-						.map(SeckillItem::getCouponId)
-						.collect(Collectors.toList());
-
-				if (!couponIds.isEmpty()) {
-					List<Coupon> coupons = couponService.listByIds(couponIds);
-					for (Coupon coupon : coupons) {
-						if (coupon.getReceiveEnd().isBefore(activity.getStartTime())) {
-							throw new RuntimeException(
-									"订单券【" + coupon.getName() + "】的领取截止时间早于活动开始时间，无法绑定"
-							);
-						}
-					}
-				}
-			}
-		}
-
-		//  绑定选中的秒杀项
-		if (!dto.getItemIds().isEmpty()) {
-			if (!lambdaUpdate().isNull(SeckillItem::getActivityId)
-					.set(SeckillItem::getActivityId, dto.getActivityId())
-					.in(SeckillItem::getId, dto.getItemIds()).update()) {
-				throw new BusinessException("秒杀项绑定状态已变化，请刷新后重试");
-			}
-
-			// 预占库存（仅商品类型）
-			if (activity.getActivityType() == 1) {
-				List<SeckillItem> items = lambdaQuery()
-						.eq(SeckillItem::getActivityId, activity.getId())
-						.in(SeckillItem::getId, dto.getItemIds()).list();
-				if (items.size() != new HashSet<>(dto.getItemIds()).size()) {
-					throw new BusinessException("秒杀项绑定状态已变化，请刷新后重试");
-				}
-				for (SeckillItem item : items) {
-					if (item.getProductSpecId() != null) {
-						// 有规格，扣 spec.stock 和 product.stock
-						boolean success = productSpecService.lambdaUpdate()
-								.eq(ProductSpec::getId, item.getProductSpecId())
-								.eq(ProductSpec::getProductId, item.getProductId())
-								.setSql("stock = stock - " + item.getSeckillStock())
-								.ge(ProductSpec::getStock, item.getSeckillStock())
-								.update();
-						if (!success) {
-							throw new BusinessException("商品ID为"+item.getProductId()+"的规格的库存不足，预占失败");
-						}
-						if (!productService.lambdaUpdate()
-								.eq(Product::getId, item.getProductId())
-								.eq(Product::getHasSpec, 1)
-								.ge(Product::getStock, item.getSeckillStock())
-								.setSql("stock = stock - " + item.getSeckillStock()).update()) {
-							throw new BusinessException("商品库存或规格模式已变化，预占失败");
-						}
-					} else {
-						// 无规格，只扣 product.stock
-						boolean success = productService.lambdaUpdate()
-								.eq(Product::getId, item.getProductId())
-								.eq(Product::getHasSpec, 0)
-								.setSql("stock = stock - " + item.getSeckillStock())
-								.ge(Product::getStock, item.getSeckillStock())
-								.update();
-						if (!success) {
-							throw new BusinessException("商品ID为"+item.getProductId()+"的库存不足，预占失败");
-						}
-					}
-				}
-			}
-			// 清除缓存
-			if (activity.getActivityType() == 1) {
-				redisTemplate.delete(RedisSeckillConstants.SECKILL_PRODUCT_LIST + dto.getActivityId());
-			} else if (activity.getActivityType() == 2) {
-				redisTemplate.delete(RedisSeckillConstants.SECKILL_COUPON_LIST + dto.getActivityId());
-			}
-		}
-	}
-
-	@Override
-	@Transactional
-	public void deleteBind(BindSeckillItemDTO dto) {
-		SeckillActivity activity = activityMapper.selectById(dto.getActivityId());
+		SeckillActivity activity = activityMapper.selectForUpdate(dto.getActivityId());
 		if (activity == null) throw new BusinessException("活动不存在");
 		Set<Long> ids = new LinkedHashSet<>(dto.getItemIds());
 		if (ids.isEmpty()) return;
-		List<SeckillItem> items = lambdaQuery()
-				.eq(SeckillItem::getActivityId, activity.getId())
-				.in(SeckillItem::getId, ids).list();
-		if (items.size() != ids.size()) throw new BusinessException("秒杀项绑定状态已变化，请刷新后重试");
 
+		boolean productActivity = Objects.equals(activity.getActivityType(), 1);
+		if (productActivity && !activity.getEndTime().isAfter(LocalDateTime.now())) {
+			throw new BusinessException("已结束的活动不能绑定商品，请新建活动");
+		}
+		List<SeckillItem> items = lambdaQuery().in(SeckillItem::getId, ids)
+				.orderByAsc(SeckillItem::getId).last("FOR UPDATE").list();
+		if (items.size() != ids.size()) throw new BusinessException("部分秒杀项不存在，请刷新后重试");
 		for (SeckillItem item : items) {
-			if (Objects.equals(activity.getActivityType(), 1)) {
-				if (Objects.equals(activity.getStatus(), 2) && activity.getEndTime().isBefore(LocalDateTime.now())
-						&& (activity.getUpdatedAt() == null || !activity.getUpdatedAt().isBefore(activity.getEndTime()))
-						&& remainingStock(item) > 0) {
-					throw new BusinessException("无法确认历史秒杀库存是否已归还，请先核对库存再解除绑定");
-				}
-				returnProductStock(item);
+			if (!Objects.equals(item.getItemType(), activity.getActivityType())) {
+				throw new BusinessException("秒杀项类型与活动类型不一致");
 			}
-			if (!lambdaUpdate().eq(SeckillItem::getId, item.getId()).eq(SeckillItem::getActivityId, activity.getId())
-					.eq(item.getSeckillStock() != null, SeckillItem::getSeckillStock, item.getSeckillStock())
-					.set(SeckillItem::getActivityId, null).update()) {
-				throw new BusinessException("秒杀项库存或绑定状态已变化，请刷新后重试");
+			if (item.getActivityId() != null || !Objects.equals(item.getStatus(), 1)) {
+				throw new BusinessException("请选择已上架且未绑定的秒杀项");
+			}
+			if (productActivity) {
+				ensureNoOrderWork(item);
+				if (remainingStock(item) <= 0) throw new BusinessException("秒杀项没有可预占数量，请配置有库存的秒杀项");
+			} else {
+				Coupon coupon = couponService.getById(item.getCouponId());
+				if (coupon == null) throw new BusinessException("秒杀项关联的订单券不存在");
+				if (coupon.getReceiveEnd() == null || !coupon.getReceiveEnd().isAfter(LocalDateTime.now())) {
+					throw new BusinessException("订单券【" + coupon.getName() + "】已过领取截止时间，无法绑定");
+				}
+				if (coupon.getReceiveEnd().isBefore(activity.getStartTime())) {
+					throw new BusinessException("订单券【" + coupon.getName() + "】的领取截止时间早于活动开始时间");
+				}
 			}
 		}
-		String cachePrefix = Objects.equals(activity.getActivityType(), 1)
-				? RedisSeckillConstants.SECKILL_PRODUCT_LIST : RedisSeckillConstants.SECKILL_COUPON_LIST;
-		redisTemplate.delete(cachePrefix + activity.getId());
+
+		// 商品主表先于规格行更新，多商品统一按商品 ID 加锁。
+		if (productActivity) items.sort(Comparator.comparing(SeckillItem::getProductId).thenComparing(SeckillItem::getId));
+		for (SeckillItem item : items) {
+			var update = lambdaUpdate().eq(SeckillItem::getId, item.getId()).isNull(SeckillItem::getActivityId)
+					.set(SeckillItem::getActivityId, activity.getId());
+			if (productActivity) {
+				updateProductStock(item, -remainingStock(item));
+				update.set(SeckillItem::getReservationId, UUID.randomUUID().toString())
+						.set(SeckillItem::getStockSettled, false);
+			}
+			if (!update.update()) throw new BusinessException("秒杀项绑定状态已变化，请刷新后重试");
+		}
+		invalidateItems(activity.getActivityType(), activity.getId());
+	}
+
+	@Override
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public void deleteBind(BindSeckillItemDTO dto) {
+		SeckillActivity activity = activityMapper.selectForUpdate(dto.getActivityId());
+		if (activity == null) throw new BusinessException("活动不存在");
+		Set<Long> ids = new LinkedHashSet<>(dto.getItemIds());
+		if (ids.isEmpty()) return;
+		List<SeckillItem> items = lambdaQuery().eq(SeckillItem::getActivityId, activity.getId())
+				.in(SeckillItem::getId, ids).orderByAsc(SeckillItem::getId).last("FOR UPDATE").list();
+		if (items.size() != ids.size()) throw new BusinessException("秒杀项绑定状态已变化，请刷新后重试");
+		boolean productActivity = Objects.equals(activity.getActivityType(), 1);
+		if (productActivity) {
+			for (SeckillItem item : items) {
+				ensureNoOrderWork(item);
+				if ((item.getReservationId() == null || item.getStockSettled() == null) && remainingStock(item) > 0) {
+					throw new BusinessException("无法确认历史秒杀库存是否已归还，请先核对库存再解除绑定");
+				}
+			}
+			items.sort(Comparator.comparing(SeckillItem::getProductId).thenComparing(SeckillItem::getId));
+		}
+		for (SeckillItem item : items) {
+			if (productActivity && Boolean.FALSE.equals(item.getStockSettled()) && remainingStock(item) > 0) {
+				updateProductStock(item, remainingStock(item));
+			}
+			var update = lambdaUpdate().eq(SeckillItem::getId, item.getId())
+					.eq(SeckillItem::getActivityId, activity.getId())
+					.set(SeckillItem::getActivityId, null);
+			if (productActivity) {
+				// 解绑后余量只是下次配置数量，新的绑定必须重新预占。
+				update.set(SeckillItem::getReservationId, null).set(SeckillItem::getStockSettled, null);
+			}
+			if (!update.update()) throw new BusinessException("秒杀项绑定状态已变化，请刷新后重试");
+		}
+		invalidateItems(activity.getActivityType(), activity.getId());
+	}
+
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void restoreCancelledProductOrder(Order order, OrderItem orderItem) {
+		if (order.getSeckillActivityId() == null || order.getSeckillReservationId() == null) {
+			throw new BusinessException("历史秒杀订单缺少预占记录，请联系管理员核对库存后取消");
+		}
+		// 与到期、解绑、绑定和异步下单共用活动 → 秒杀项的锁顺序。
+		SeckillActivity activity = activityMapper.selectForUpdate(order.getSeckillActivityId());
+		SeckillItem item = lockItem(order.getSeckillItemId());
+		Integer quantity = orderItem.getQuantity();
+		if (activity == null || !Objects.equals(activity.getActivityType(), 1) || item == null
+				|| !Objects.equals(item.getActivityId(), activity.getId())
+				|| !Objects.equals(item.getReservationId(), order.getSeckillReservationId())
+				|| !Objects.equals(item.getItemType(), 1)
+				|| !Objects.equals(item.getProductId(), orderItem.getProductId())
+				|| item.getStockSettled() == null || quantity == null || quantity <= 0) {
+			throw new BusinessException("秒杀库存归属已变化，请联系管理员核对后取消");
+		}
+		if (item.getStockSettled()) {
+			updateProductStock(item, quantity);
+		} else if (!lambdaUpdate().eq(SeckillItem::getId, item.getId())
+				.eq(SeckillItem::getReservationId, item.getReservationId())
+				.eq(SeckillItem::getStockSettled, false)
+				.setSql("seckill_stock = seckill_stock + " + quantity).update()) {
+			throw new BusinessException("秒杀库存归还失败，请重试");
+		}
+		invalidateItems(1, activity.getId());
 	}
 
 	private int remainingStock(SeckillItem item) {
 		return Objects.requireNonNullElse(item.getSeckillStock(), 0);
 	}
 
-	private void returnProductStock(SeckillItem item) {
-		int remaining = remainingStock(item);
-		if (remaining <= 0) return;
+	private void updateProductStock(SeckillItem item, int delta) {
 		Long productId = item.getProductId();
 		Long specId = item.getProductSpecId();
-		if (specId != null && !productSpecService.lambdaUpdate()
-				.eq(ProductSpec::getId, specId).eq(ProductSpec::getProductId, productId)
-				.setSql("stock = stock + " + remaining).update()) {
-			throw new BusinessException("秒杀规格库存归还失败，请核对商品规格");
-		}
 		if (!productService.lambdaUpdate().eq(Product::getId, productId)
 				.eq(Product::getHasSpec, specId == null ? 0 : 1)
-				.setSql("stock = stock + " + remaining).update()) {
-			throw new BusinessException("秒杀商品库存归还失败");
+				.ge(delta < 0, Product::getStock, -delta)
+				.setSql("stock = stock + (" + delta + ")").update()) {
+			throw new BusinessException("商品库存更新失败，请核对库存与规格模式");
 		}
-		productService.lambdaUpdate().eq(Product::getId, productId)
-				.eq(Product::getStatus, ProductStatusConstant.SOLD_OUT)
-				.gt(Product::getStock, 0)
-				.set(Product::getStatus, ProductStatusConstant.LISTED).update();
+		if (specId != null && !productSpecService.lambdaUpdate()
+				.eq(ProductSpec::getId, specId).eq(ProductSpec::getProductId, productId)
+				.ge(delta < 0, ProductSpec::getStock, -delta)
+				.setSql("stock = stock + (" + delta + ")").update()) {
+			throw new BusinessException("秒杀规格库存更新失败，请核对商品规格");
+		}
+		if (delta > 0) {
+			productService.lambdaUpdate().eq(Product::getId, productId)
+					.eq(Product::getStatus, ProductStatusConstant.SOLD_OUT)
+					.gt(Product::getStock, 0)
+					.set(Product::getStatus, ProductStatusConstant.LISTED).update();
+		}
+	}
+
+	private void invalidateItems(Integer type, Long activityId) {
+		String prefix = Objects.equals(type, 1)
+				? RedisSeckillConstants.SECKILL_PRODUCT_LIST : RedisSeckillConstants.SECKILL_COUPON_LIST;
+		SeckillCache.afterCommit(() -> redisTemplate.delete(prefix + activityId));
 	}
 
 	@Override
@@ -540,45 +533,56 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 	}
 
 	@Scheduled(fixedDelay = 60000)
-	@Transactional
 	public void returnExpiredActivityStock() {
 		LocalDateTime now = LocalDateTime.now();
-		List<SeckillActivity> expiredActivities = seckillActivityMapper.selectList(
-				new LambdaQueryWrapper<SeckillActivity>().eq(SeckillActivity::getStatus, 1)
-						.eq(SeckillActivity::getActivityType, 1).lt(SeckillActivity::getEndTime, now));
-
-		for (SeckillActivity activity : expiredActivities) {
-			List<SeckillItem> items = lambdaQuery().eq(SeckillItem::getActivityId, activity.getId())
-					.eq(SeckillItem::getItemType, 1).list();
-			for (SeckillItem item : items) {
-				if (remainingStock(item) > 0) {
-					returnProductStock(item);
-					// 清零表示余量已归还，保留活动关联和历史销售记录。
-					if (!lambdaUpdate().eq(SeckillItem::getId, item.getId())
-							.eq(SeckillItem::getActivityId, activity.getId())
-							.eq(SeckillItem::getSeckillStock, item.getSeckillStock())
-							.set(SeckillItem::getSeckillStock, 0).update()) {
-						throw new BusinessException("秒杀库存已变化，请重试归还");
-					}
-				}
-			}
-
-			if (seckillActivityMapper.update(null, new LambdaUpdateWrapper<SeckillActivity>()
-					.eq(SeckillActivity::getId, activity.getId()).eq(SeckillActivity::getStatus, 1)
-					.lt(SeckillActivity::getEndTime, now).set(SeckillActivity::getStatus, 2)) != 1) {
-				throw new BusinessException("秒杀活动状态已变化，请重试归还");
-			}
-			for (SeckillItem item : items) {
-				redisTemplate.delete(List.of(RedisSeckillConstants.SECKILL_PRODUCT_STOCK + item.getId(),
-						RedisSeckillConstants.SECKILL_PRODUCT_USERS + item.getId()));
+		for (Long activityId : activityMapper.selectExpiredProductActivityIds(now)) {
+			try {
+				transactionTemplate.executeWithoutResult(status -> settleExpiredActivity(activityId, now));
+			} catch (RuntimeException e) {
+				log.warn("秒杀库存到期清算失败，稍后重试 activityId={}", activityId, e);
 			}
 		}
+	}
+
+	void settleExpiredActivity(Long activityId, LocalDateTime now) {
+		SeckillActivity activity = activityMapper.selectForUpdate(activityId);
+		if (activity == null || !Objects.equals(activity.getActivityType(), 1)
+				|| activity.getEndTime().isAfter(now)) return;
+		List<SeckillItem> items = lambdaQuery().eq(SeckillItem::getActivityId, activityId)
+				.eq(SeckillItem::getItemType, 1)
+				.orderByAsc(SeckillItem::getId).last("FOR UPDATE").list();
+		items.sort(Comparator.comparing(SeckillItem::getProductId, Comparator.nullsLast(Comparator.naturalOrder()))
+				.thenComparing(SeckillItem::getId));
+		boolean hasLegacyBinding = false;
+		for (SeckillItem item : items) {
+			if (item.getReservationId() == null || item.getStockSettled() == null) {
+				hasLegacyBinding = true;
+				if (remainingStock(item) > 0) log.warn("历史秒杀库存待核对 activityId={}, itemId={}", activityId, item.getId());
+				continue;
+			}
+			if (item.getStockSettled()) continue;
+			if (remainingStock(item) > 0) updateProductStock(item, remainingStock(item));
+			if (!lambdaUpdate().eq(SeckillItem::getId, item.getId())
+					.eq(SeckillItem::getReservationId, item.getReservationId())
+					.eq(SeckillItem::getStockSettled, false)
+					.set(SeckillItem::getSeckillStock, 0)
+					.set(SeckillItem::getStockSettled, true).update()) {
+				throw new BusinessException("秒杀库存状态已变化，请重试归还");
+			}
+		}
+		if (!hasLegacyBinding && Objects.equals(activity.getStatus(), 1) && activityMapper.update(null,
+				new LambdaUpdateWrapper<SeckillActivity>().eq(SeckillActivity::getId, activityId)
+						.eq(SeckillActivity::getStatus, 1).set(SeckillActivity::getStatus, 2)) != 1) {
+			throw new BusinessException("秒杀活动状态已变化，请重试归还");
+		}
+		invalidateItems(1, activityId);
+		SeckillCache.afterCommit(() -> redisTemplate.delete(RedisSeckillConstants.SECKILL_ACTIVITY + 1));
 	}
 
 	@Scheduled(fixedDelay = 60000) // 每分钟执行一次
 	public void returnExpiredCouponActivityStock() {
 		// 查出所有已过期且未处理的秒杀券活动
-		List<SeckillActivity> expiredActivities = seckillActivityMapper.selectList(
+		List<SeckillActivity> expiredActivities = activityMapper.selectList(
 				new LambdaQueryWrapper<SeckillActivity>()
 						.eq(SeckillActivity::getStatus, 1)
 						.eq(SeckillActivity::getActivityType, 2)
@@ -601,7 +605,7 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 			}
 
 			// 将活动状态改为禁用
-			seckillActivityMapper.update(null,
+			activityMapper.update(null,
 					new LambdaUpdateWrapper<SeckillActivity>()
 							.eq(SeckillActivity::getId, activity.getId())
 							.set(SeckillActivity::getStatus, 2)

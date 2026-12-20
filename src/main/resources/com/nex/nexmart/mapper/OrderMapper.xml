@@ -41,23 +41,25 @@
         LIMIT 5
     </select>
 
-    <select id="countByUserAndSeckillItem" resultType="long">
+    <select id="countByUserAndSeckillReservation" resultType="long">
         SELECT COUNT(*)
         FROM `order`
         WHERE user_id = #{userId}
-        AND seckill_item_id = #{seckillItemId}
+        AND seckill_reservation_id = #{reservationId}
         AND status != 0  <!-- 0=已取消-->
     </select>
 
     <select id="countByUserAndSeckillItems" resultType="map">
-        SELECT seckill_item_id, COUNT(*) AS cnt
-        FROM `order`
-        WHERE user_id = #{userId}
-        AND seckill_item_id IN
+        SELECT o.seckill_item_id, COUNT(*) AS cnt
+        FROM `order` o JOIN seckill_item si ON si.id = o.seckill_item_id
+        WHERE o.user_id = #{userId}
+        AND o.seckill_item_id IN
         <foreach collection="seckillItemIds" item="id" open="(" separator="," close=")">
             #{id}
         </foreach>
-        AND status != 0
-        GROUP BY seckill_item_id
+        AND o.status != 0
+        AND (o.seckill_reservation_id = si.reservation_id
+             OR (o.seckill_reservation_id IS NULL AND si.reservation_id IS NULL))
+        GROUP BY o.seckill_item_id
     </select>
 </mapper>

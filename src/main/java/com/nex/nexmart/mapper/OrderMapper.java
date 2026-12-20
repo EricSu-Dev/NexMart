@@ -7,6 +7,7 @@ import com.nex.nexmart.model.vo.dashboard.DailyRevenueStatsVO;
 import com.nex.nexmart.model.vo.dashboard.OrderStatusStatsVO;
 import com.nex.nexmart.model.vo.dashboard.ProductSalesStatsVO;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 
 import java.util.List;
 import java.util.Map;
@@ -26,7 +27,13 @@ public interface OrderMapper extends BaseMapper<Order> {
 
 	List<ProductSalesStatsVO> getTopProducts(@Param("days") int days);
 
-	long countByUserAndSeckillItem(@Param("userId") Long userId, @Param("seckillItemId") Long seckillItemId);
+	long countByUserAndSeckillReservation(@Param("userId") Long userId, @Param("reservationId") String reservationId);
+
+	@Select("SELECT id FROM `order` WHERE seckill_item_id = #{itemId} AND status IN (1, 2, 3) LIMIT 1")
+	Long selectUnfinishedSeckillOrder(Long itemId);
+
+	@Select("SELECT id FROM `order` WHERE seckill_activity_id = #{activityId} AND status IN (1, 2, 3) LIMIT 1")
+	Long selectUnfinishedSeckillActivityOrder(Long activityId);
 
 	/** 批量查询用户在多个秒杀商品上的已购买数，每行两列：seckill_item_id, cnt */
 	List<Map<String, Object>> countByUserAndSeckillItems(@Param("userId") Long userId, @Param("seckillItemIds") List<Long> seckillItemIds);

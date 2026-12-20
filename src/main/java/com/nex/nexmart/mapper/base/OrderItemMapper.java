@@ -21,9 +21,9 @@ public interface OrderItemMapper extends BaseMapper<OrderItem> {
 			JOIN `order` orders ON orders.id = item.order_id
 			WHERE item.product_id = #{productId}
 			  AND orders.status IN (#{pendingPayment}, #{pendingDelivery}, #{pendingReceipt})
-			LIMIT 1 FOR UPDATE
+			LIMIT 1
 			""")
-	Long selectUnfinishedOrderItemForUpdate(@Param("productId") Long productId,
+	Long selectUnfinishedOrderItem(@Param("productId") Long productId,
 			@Param("pendingPayment") int pendingPayment, @Param("pendingDelivery") int pendingDelivery,
 			@Param("pendingReceipt") int pendingReceipt);
 

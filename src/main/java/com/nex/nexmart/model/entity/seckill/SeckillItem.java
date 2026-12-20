@@ -56,6 +56,12 @@ public class SeckillItem implements Serializable {
 	 */
 	private Integer seckillStock;
 
+	/** 每次绑定的新标识。历史绑定缺少此值，须先核对库存。 */
+	private String reservationId;
+
+	/** false 表示余量由秒杀项持有，true 表示已归还普通库存。 */
+	private Boolean stockSettled;
+
 	/**
 	 * 已售数量
 	 */

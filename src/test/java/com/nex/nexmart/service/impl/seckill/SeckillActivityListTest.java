@@ -77,7 +77,7 @@ class SeckillActivityListTest {
 					description VARCHAR(500), start_time TIMESTAMP, end_time TIMESTAMP, status INTEGER,
 					created_at TIMESTAMP, updated_at TIMESTAMP)
 					""");
-			service = new SeckillActivityServiceImpl(null, new StubRedis(), null);
+			service = new SeckillActivityServiceImpl(null, new StubRedis(), null, null);
 			var baseMapper = ServiceImpl.class.getDeclaredField("baseMapper");
 			baseMapper.setAccessible(true);
 			baseMapper.set(service, session.getMapper(SeckillActivityMapper.class));

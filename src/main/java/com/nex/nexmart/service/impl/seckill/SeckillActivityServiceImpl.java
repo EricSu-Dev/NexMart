@@ -12,6 +12,7 @@ import com.nex.nexmart.model.entity.seckill.SeckillItem;
 import com.nex.nexmart.model.vo.seckill.SeckillActivityVO;
 import com.nex.nexmart.service.intf.seckill.SeckillActivityService;
 import com.nex.nexmart.mapper.base.SeckillActivityMapper;
+import com.nex.nexmart.mapper.OrderMapper;
 import com.nex.nexmart.mapper.SeckillItemMapper;
 import com.nex.nexmart.service.intf.seckill.SeckillItemService;
 import lombok.RequiredArgsConstructor;
@@ -20,6 +21,8 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.*;
@@ -39,6 +42,7 @@ public class SeckillActivityServiceImpl extends ServiceImpl<SeckillActivityMappe
 	private final SeckillItemService seckillItemService;
 	private final RedisTemplate<String, String> redisTemplate;
 	private final SeckillItemMapper seckillItemMapper;
+	private final OrderMapper orderMapper;
 	@Override
 	public PageResult<SeckillActivityVO> pageActivity(Integer current, Integer size, Integer status, Integer phase, Integer activityType) {
 		LocalDateTime now = LocalDateTime.now();
@@ -79,8 +83,9 @@ public class SeckillActivityServiceImpl extends ServiceImpl<SeckillActivityMappe
 	}
 
 	@Override
+	@Transactional
 	public void updateActivity(Long id, SeckillActivityDTO dto) {
-		SeckillActivity activity = getById(id);
+		SeckillActivity activity = baseMapper.selectForUpdate(id);
 		if (activity == null) throw new BusinessException("活动不存在");
 		LocalDateTime now = LocalDateTime.now();
 		boolean isOngoing = !now.isBefore(activity.getStartTime())
@@ -89,33 +94,58 @@ public class SeckillActivityServiceImpl extends ServiceImpl<SeckillActivityMappe
 		if (!dto.getEndTime().isAfter(dto.getStartTime())) {
 			throw new BusinessException("结束时间必须晚于开始时间");
 		}
+		boolean productActivity = Objects.equals(activity.getActivityType(), 1);
+		boolean timesChanged = !Objects.equals(activity.getStartTime(), dto.getStartTime())
+				|| !Objects.equals(activity.getEndTime(), dto.getEndTime());
+		if (productActivity && timesChanged && (!activity.getEndTime().isAfter(now) || seckillItemMapper.selectBoundItem(id) != null)) {
+			throw new BusinessException("有绑定商品或已结束的商品秒杀活动不能改期，请新建活动");
+		}
+		Integer oldType = activity.getActivityType();
+		if (!Objects.equals(oldType, dto.getActivityType()) && seckillItemMapper.selectBoundItem(id) != null) {
+			throw new BusinessException("活动还有绑定的秒杀项，不能更改活动类型");
+		}
 		BeanUtils.copyProperties(dto, activity);
-		updateById(activity);
-		redisTemplate.delete(RedisSeckillConstants.SECKILL_ACTIVITY+dto.getActivityType());
+		if (!updateById(activity)) throw new BusinessException("秒杀活动更新失败");
+		invalidateActivities(oldType);
+		if (!Objects.equals(oldType, dto.getActivityType())) invalidateActivities(dto.getActivityType());
 	}
 
 	@Override
+	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public void deleteActivity(Long id) {
-		SeckillActivity activity = getById(id);
+		SeckillActivity activity = baseMapper.selectForUpdate(id);
 		if (activity == null) throw new BusinessException("活动不存在");
 		LocalDateTime now = LocalDateTime.now();
 		boolean isOngoing = !now.isBefore(activity.getStartTime())
 				&& !now.isAfter(activity.getEndTime());
 		if (activity.getStatus() != 2 && isOngoing) throw new BusinessException("进行中且已启用的活动不能删除");
-		if (Objects.equals(activity.getActivityType(), 1) && seckillItemMapper.selectActivityWithReservedStock(id) != null) {
-			throw new BusinessException("该活动仍有预占库存，请先解除商品绑定再删除");
+		if (Objects.equals(activity.getActivityType(), 1) && orderMapper.selectUnfinishedSeckillActivityOrder(id) != null) {
+			throw new BusinessException("该活动还有未完成的秒杀订单，请处理后再删除");
 		}
-		removeById(id);
-		redisTemplate.delete(RedisSeckillConstants.SECKILL_ACTIVITY+activity.getActivityType());
+		if (seckillItemMapper.selectBoundItem(id) != null) {
+			throw new BusinessException("该活动还有绑定的秒杀项，请先解除绑定再删除");
+		}
+		if (!removeById(id)) throw new BusinessException("秒杀活动删除失败，请刷新后重试");
+		invalidateActivities(activity.getActivityType());
 	}
 
 	@Override
+	@Transactional
 	public void updateStatus(Long id, Integer status) {
-		SeckillActivity activity = getById(id);
+		SeckillActivity activity = baseMapper.selectForUpdate(id);
 		if (activity == null) throw new BusinessException("活动不存在");
-		activity.setStatus(status);
-		updateById(activity);
-		redisTemplate.delete(RedisSeckillConstants.SECKILL_ACTIVITY+activity.getActivityType());
+		if (Objects.equals(activity.getActivityType(), 1) && Objects.equals(status, 1)
+				&& !activity.getEndTime().isAfter(LocalDateTime.now())) {
+			throw new BusinessException("已结束的商品秒杀活动不能重新启用，请新建活动");
+		}
+		if (!lambdaUpdate().eq(SeckillActivity::getId, id).set(SeckillActivity::getStatus, status).update()) {
+			throw new BusinessException("秒杀活动状态更新失败");
+		}
+		invalidateActivities(activity.getActivityType());
+	}
+
+	private void invalidateActivities(Integer type) {
+		SeckillCache.afterCommit(() -> redisTemplate.delete(RedisSeckillConstants.SECKILL_ACTIVITY + type));
 	}
 
 	public Map<Long,String> getActivityNameMap(Integer activityType) {

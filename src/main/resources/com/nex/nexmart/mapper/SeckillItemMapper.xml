@@ -24,8 +24,11 @@
         LEFT JOIN seckill_activity sa ON si.activity_id = sa.id
         LEFT JOIN product_spec ps ON si.product_spec_id = ps.id
         WHERE si.item_type = 1
-        <if test="onlyUnbound == true">
+        <if test="onlyUnbound == true or bindingCandidates">
             AND si.activity_id IS NULL
+        </if>
+        <if test="bindingCandidates">
+            AND si.seckill_stock &gt; 0
         </if>
         <if test="activityId != null">
             AND si.activity_id = #{activityId}
@@ -53,8 +56,11 @@
         LEFT JOIN coupon c ON si.coupon_id = c.id AND si.item_type = 2
         LEFT JOIN seckill_activity sa ON si.activity_id = sa.id
         WHERE si.item_type = 2
-        <if test="onlyUnbound == true">
+        <if test="onlyUnbound == true or bindingAt != null">
             AND si.activity_id IS NULL
+        </if>
+        <if test="bindingAt != null">
+            AND c.receive_end &gt; #{bindingAt}
         </if>
         <if test="activityId != null">
             AND si.activity_id = #{activityId}

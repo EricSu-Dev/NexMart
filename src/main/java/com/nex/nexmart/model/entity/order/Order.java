@@ -62,6 +62,10 @@ public class Order {
 
 	private Long seckillItemId;
 
+	private Long seckillActivityId;
+
+	private String seckillReservationId;
+
 	private BigDecimal seckillDiscount;
 
 

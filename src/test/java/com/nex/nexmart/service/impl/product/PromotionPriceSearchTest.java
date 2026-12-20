@@ -276,6 +276,58 @@ class PromotionPriceSearchTest {
 		}
 	}
 
+	@Test
+	void ordinaryPaginationKeepsStableTiesForBothRolesAndRetainsFiltering() throws Exception {
+		try (var catalog = new Catalog()) {
+			for (long id = 1; id <= 54; id++) {
+				catalog.product(id, id <= 48 ? 10 : 11, "分页商品 " + id, "99", 5, 1);
+			}
+			catalog.execute("UPDATE product SET sales=20, created_at=TIMESTAMP '2026-01-01 00:00:00', updated_at=TIMESTAMP '2026-01-02 00:00:00'");
+			catalog.execute("UPDATE product SET status=0 WHERE id=54");
+			catalog.execute("UPDATE product SET price=150 WHERE MOD(id,3)=0");
+			catalog.execute("UPDATE product SET sales=30 WHERE MOD(id,4)=0");
+			catalog.execute("UPDATE product SET stock=8 WHERE MOD(id,5)=0");
+			catalog.execute("UPDATE product SET created_at=TIMESTAMP '2026-02-01 00:00:00' WHERE MOD(id,6)=0");
+			catalog.execute("UPDATE product SET updated_at=TIMESTAMP '2026-02-02 00:00:00' WHERE MOD(id,7)=0");
+			for (int role : List.of(0, 1, 2)) {
+				for (String sort : java.util.Arrays.asList(null, "time", "sales", "price", "stock", "id", "invalid")) {
+					for (String direction : java.util.Arrays.asList(null, "ASC", "desc")) {
+						for (Long category : java.util.Arrays.asList(null, 10L)) {
+							verifyOrdinaryPages(catalog, role, sort, direction, category);
+						}
+					}
+				}
+			}
+		}
+	}
+
+	private void verifyOrdinaryPages(Catalog catalog, int role, String sort, String direction, Long category) {
+		long total = category != null ? 48 : role == 0 ? 53 : 54;
+		int groupDivisor = switch (sort == null ? "" : sort) {
+			case "price" -> 3;
+			case "sales" -> 4;
+			case "stock" -> role == 0 ? 7 : 5;
+			case "id" -> role == 0 ? 7 : 1;
+			default -> role == 0 ? 7 : 6;
+		};
+		var expectedOrder = java.util.Comparator.<Long>comparingInt(id -> id % groupDivisor == 0 ? 1 : 0)
+				.thenComparingLong(Long::longValue);
+		if (!"asc".equalsIgnoreCase(direction)) expectedOrder = expectedOrder.reversed();
+		var expected = java.util.stream.LongStream.rangeClosed(1, total).boxed().sorted(expectedOrder).toList();
+		var actual = new java.util.ArrayList<Long>();
+		String context = "role=" + role + " sort=" + sort + " direction=" + direction + " category=" + category;
+		for (long page = 1; page <= (total + 23) / 24; page++) {
+			var data = catalog.products.pageProducts(page, 24, "分页商品", category, null, null, null, sort, direction, role, true);
+			assertEquals(total, data.getTotal(), context);
+			var pageIds = ids(data.getRecords());
+			var repeat = catalog.products.pageProducts(page, 24, "分页商品", category, null, null, null, sort, direction, role, true);
+			assertEquals(pageIds, ids(repeat.getRecords()), context);
+			actual.addAll(pageIds);
+		}
+		assertEquals(total, actual.stream().distinct().count(), context);
+		assertEquals(expected, actual, context);
+	}
+
 	private static List<Long> ids(List<ProductVO> products) {
 		return products.stream().map(ProductVO::getId).toList();
 	}

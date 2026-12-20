@@ -35,7 +35,7 @@ class ProductDeletionGuardTest {
 				throw new AssertionError("unexpected product operation " + method);
 			});
 			OrderItemMapper items = proxy(OrderItemMapper.class, (method, args) -> {
-				assertEquals("selectUnfinishedOrderItemForUpdate", method);
+				assertEquals("selectUnfinishedOrderItem", method);
 				assertEquals(List.of(10L, 1, 2, 3), List.of(args));
 				return state > 0 ? 42L : null;
 			});

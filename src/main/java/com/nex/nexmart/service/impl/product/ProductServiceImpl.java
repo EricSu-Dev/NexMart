@@ -116,7 +116,7 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
 			switch (sortBy == null ? "" : sortBy) {
 				case "id":
 					wrapper.orderBy(true, isAsc, Product::getId);
-					break;
+					return;
 				case "price":
 					wrapper.orderBy(true, isAsc, Product::getPrice);
 					break;
@@ -133,6 +133,7 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
 					break;
 			}
 		}
+		wrapper.orderBy(true, isAsc, Product::getId);
 	}
 
 	@Override
@@ -200,7 +201,7 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
 		}
 
 		boolean enablingSpecs = !Objects.equals(current.getHasSpec(), 1) && Objects.equals(product.getHasSpec(), 1);
-		if (enablingSpecs) ensureNoReservedSeckillItem(id, List.of());
+		if (!Objects.equals(current.getHasSpec(), product.getHasSpec())) ensureNoReservedSeckillItem(id, List.of());
 		else if (!oldSpecs.isEmpty()) ensureNoReservedSeckillItem(id, oldSpecs.keySet());
 
 		// 取消待付款订单按下单时的规格名恢复库存。切换到多规格或移除旧规格名时，先检查这些订单。
@@ -330,7 +331,8 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
 				.eq(Product::getId, id).last("FOR UPDATE")) == null) {
 			throw new BusinessException("商品不存在");
 		}
-		if (orderItemMapper.selectUnfinishedOrderItemForUpdate(id, OrderStatusConstants.PENDING_PAYMENT,
+		// 新订单须等待商品锁，不锁订单行，避免与先锁订单的取消流程互相等待。
+		if (orderItemMapper.selectUnfinishedOrderItem(id, OrderStatusConstants.PENDING_PAYMENT,
 				OrderStatusConstants.PENDING_DELIVERY, OrderStatusConstants.PENDING_RECEIPT) != null) {
 			throw new BusinessException("该商品存在未完成订单，暂不能删除，请先下架");
 		}

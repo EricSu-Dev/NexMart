@@ -45,10 +45,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.BeanUtils;
 import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.beans.factory.annotation.Autowired;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -88,9 +89,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 	private boolean timeoutScanEnabled;
 	private static final String HOME_MANUAL_SECTION_KEY_PREFIX = "NexMart:home:section:manual:";
 	private static final String HOME_AUTO_SECTION_KEY_PREFIX = "NexMart:home:section:auto:";
-
-	private static final DefaultRedisScript<Long> SECKILL_ROLLBACK_LUA_SCRIPT =
-			new DefaultRedisScript<>(RedisSeckillConstants.SECKILL_ROLLBACK_LUA, Long.class);
 
 	@Override
 	@Transactional(rollbackFor = Exception.class)
@@ -409,16 +407,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 		if (!cancelOrderRollback(order)) {
 			throw new BusinessException("订单状态已变更，无法取消");
 		}
-		// 秒杀订单回滚Redis购买记录（Lua保证原子性）
-		if (order.getSeckillItemId() != null) {
-			String stockKey = RedisSeckillConstants.SECKILL_PRODUCT_STOCK + order.getSeckillItemId();
-			String userKey = RedisSeckillConstants.SECKILL_PRODUCT_USERS + order.getSeckillItemId();
-			redisTemplate.execute(
-					SECKILL_ROLLBACK_LUA_SCRIPT,
-					Arrays.asList(stockKey, userKey),
-					String.valueOf(order.getUserId())
-			);
-		}
 	}
 
 	//mq异步处理超时订单
@@ -434,16 +422,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 			log.warn("[超时取消] 订单状态已变更，跳过回滚 orderId={}", orderId);
 			return;
 		}
-		// 回滚Redis购买记录（Lua保证原子性），与consumer中回滚逻辑对齐
-		if (order.getSeckillItemId() != null) {
-			String stockKey = RedisSeckillConstants.SECKILL_PRODUCT_STOCK + order.getSeckillItemId();
-			String userKey = RedisSeckillConstants.SECKILL_PRODUCT_USERS + order.getSeckillItemId();
-			redisTemplate.execute(
-					SECKILL_ROLLBACK_LUA_SCRIPT,
-					Arrays.asList(stockKey, userKey),
-					String.valueOf(order.getUserId())
-			);
-		}
 	}
 
 	private boolean cancelOrderRollback(Order order){
@@ -451,6 +429,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 		boolean updated = lambdaUpdate()
 				.eq(Order::getId, order.getId())
 				.eq(Order::getStatus, OrderStatusConstants.PENDING_PAYMENT)
+				.eq(Order::getPayStatus, 0)
 				.set(Order::getStatus, OrderStatusConstants.CANCELLED)
 				.update();
 		if (!updated) {
@@ -460,19 +439,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 		List<OrderItem> items = orderItemService.lambdaQuery()
 				.eq(OrderItem::getOrderId, order.getId())
 				.list();
-		// 回滚库存
-		for (OrderItem item : items) {
-			if (order.getSeckillItemId() != null) {
-				// 秒杀订单只还seckill_stock
-				seckillItemService.lambdaUpdate()
-						.eq(SeckillItem::getId, order.getSeckillItemId())
-						.setSql("seckill_stock = seckill_stock + 1")
-						.update();
-			} else {
-				restoreOrdinaryStock(item);
-			}
+		if (order.getSeckillItemId() != null) {
+			if (items.size() != 1) throw new BusinessException("秒杀订单明细异常，请联系管理员核对库存");
+			seckillItemService.restoreCancelledProductOrder(order, items.getFirst());
+		} else {
+			items.forEach(this::restoreOrdinaryStock);
 		}
-		clearHomeSectionAllCache();
 		// 回滚商品券与订单券
 		couponUserService.lambdaUpdate()
 				.eq(CouponUser::getOrderId, order.getId())
@@ -491,7 +463,21 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 				"amount", order.getFinalAmount(),
 				"time", LocalDateTime.now().format(formatter)
 		));
-		sessionManager.broadcast(message);
+		Runnable publish = () -> {
+			try {
+				clearHomeSectionAllCache();
+				sessionManager.broadcast(message);
+			} catch (RuntimeException e) {
+				log.warn("订单已取消，通知或缓存更新失败 orderId={}", order.getId(), e);
+			}
+		};
+		if (TransactionSynchronizationManager.isSynchronizationActive()) {
+			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+				@Override public void afterCommit() { publish.run(); }
+			});
+		} else {
+			publish.run();
+		}
 		return true;
 	}
 
@@ -548,6 +534,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 				.update();
 		if (!confirmed) throw new BusinessException("订单状态已变更，请刷新后重试");
 
+		// 与库存清算使用相同的秒杀项 → 商品锁顺序。
+		if (order.getSeckillItemId() != null && seckillItemService.lockItem(order.getSeckillItemId()) == null) {
+			throw new BusinessException("秒杀项不存在，无法确认收货");
+		}
 		//更新商品销量
 		List<OrderItem> orderItems = orderItemService.lambdaQuery()
 				.eq(OrderItem::getOrderId, id)
