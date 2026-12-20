@@ -2,6 +2,7 @@ package com.nex.nexmart.service.impl.seckill;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
+import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWrapper;
 import com.nex.nexmart.common.constant.RabbitMQConstants;
 import com.nex.nexmart.common.constant.RedisSeckillConstants;
 import com.nex.nexmart.config.MybatisPlusConfig;
@@ -11,6 +12,7 @@ import com.nex.nexmart.mapper.CouponUserMapper;
 import com.nex.nexmart.mapper.OrderMapper;
 import com.nex.nexmart.mapper.SeckillItemMapper;
 import com.nex.nexmart.mapper.base.AddressMapper;
+import com.nex.nexmart.mapper.base.CouponMapper;
 import com.nex.nexmart.mapper.base.OrderItemMapper;
 import com.nex.nexmart.mapper.base.ProductMapper;
 import com.nex.nexmart.mapper.base.ProductSpecMapper;
@@ -117,7 +119,8 @@ class SeckillUnbindStockTest {
 				  promotion_name VARCHAR(50), coupon_name VARCHAR(50), seckill_name VARCHAR(50));
 				CREATE TABLE coupon_user(id BIGINT PRIMARY KEY, order_id BIGINT, status INT, used_at TIMESTAMP, order_item_id BIGINT);
 				CREATE TABLE coupon(id BIGINT PRIMARY KEY, name VARCHAR(100), discount_type INT, discount_amount DECIMAL(10,2),
-				  discount_rate DECIMAL(4,2), remained INT, total INT, per_limit INT, receive_start TIMESTAMP, receive_end TIMESTAMP);
+				  discount_rate DECIMAL(4,2), remained INT, total INT, per_limit INT, receive_start TIMESTAMP, receive_end TIMESTAMP,
+				  receive_channel INT);
 				""");
 		new ResourceDatabasePopulator(new ClassPathResource("sql/migrations/20261220_seckill_reservation.sql")).execute(source);
 		sql.update("INSERT INTO product(id,name,price,stock,status,has_spec,sales) VALUES (10,'fixture',99,100,1,1,0)");
@@ -132,7 +135,8 @@ class SeckillUnbindStockTest {
 		configuration.setMapUnderscoreToCamelCase(true);
 		configuration.addInterceptor(new MybatisPlusConfig().mybatisPlusInterceptor());
 		for (Class<?> mapper : List.of(SeckillActivityMapper.class, SeckillItemMapper.class, OrderMapper.class,
-				OrderItemMapper.class, ProductMapper.class, ProductSpecMapper.class, AddressMapper.class, CouponUserMapper.class)) {
+				OrderItemMapper.class, ProductMapper.class, ProductSpecMapper.class, AddressMapper.class, CouponUserMapper.class,
+				CouponMapper.class)) {
 			configuration.addMapper(mapper);
 		}
 		var session = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(configuration));
@@ -144,6 +148,7 @@ class SeckillUnbindStockTest {
 		var addresses = mapped(new AddressServiceImpl(), session.getMapper(AddressMapper.class));
 		var orderItems = mapped(new OrderItemServiceImpl(), session.getMapper(OrderItemMapper.class));
 		var couponUsers = session.getMapper(CouponUserMapper.class);
+		var couponMapper = session.getMapper(CouponMapper.class);
 		var userCoupons = mapped(new CouponUserServiceImpl(couponUsers, null, null, null, null), couponUsers);
 		redis = new RedisTemplate<>() {
 			@Override
@@ -190,15 +195,16 @@ class SeckillUnbindStockTest {
 		};
 
 		var coupons = (CouponService) Proxy.newProxyInstance(CouponService.class.getClassLoader(), new Class<?>[]{CouponService.class},
-				(proxy, method, args) -> {
-					assertEquals("getById", method.getName());
-					return sql.queryForObject("SELECT id,name,receive_end FROM coupon WHERE id=?", (row, index) -> {
+				(proxy, method, args) -> switch (method.getName()) {
+					case "getById" -> sql.queryForObject("SELECT id,name,receive_end FROM coupon WHERE id=?", (row, index) -> {
 						var coupon = new Coupon();
 						coupon.setId(row.getLong("id"));
 						coupon.setName(row.getString("name"));
 						coupon.setReceiveEnd(row.getObject("receive_end", LocalDateTime.class));
 						return coupon;
 					}, args[0]);
+					case "lambdaUpdate" -> new LambdaUpdateChainWrapper<Coupon>(couponMapper);
+					default -> throw new AssertionError(method);
 				});
 		items = mapped(new SeckillItemServiceImpl(coupons, product, activityMapper, orderMapper, null, spec, transaction, redis), itemMapper);
 		activities = mapped(new SeckillActivityServiceImpl(items, redis, itemMapper, orderMapper), activityMapper);
@@ -502,7 +508,7 @@ class SeckillUnbindStockTest {
 
 	@Test
 	void productBindingCandidatesFilterZeroStockBeforePagination() {
-		sql.update("INSERT INTO seckill_item(id,item_type,seckill_stock,activity_id,created_at) VALUES (8,1,0,NULL,CURRENT_TIMESTAMP),(9,1,0,30,CURRENT_TIMESTAMP)");
+		sql.update("INSERT INTO seckill_item(id,item_type,product_id,seckill_stock,activity_id,created_at) VALUES (8,1,10,0,NULL,CURRENT_TIMESTAMP),(9,1,10,0,30,CURRENT_TIMESTAMP)");
 		var candidates = items.productList(1, 1, false, null, true);
 		assertEquals(1, candidates.getTotal());
 		assertEquals(ITEM, candidates.getRecords().getFirst().getId());
@@ -531,6 +537,68 @@ class SeckillUnbindStockTest {
 		assertNull(itemMapper.selectById(9L).getActivityId());
 	}
 
+	@Test
+	void deletedCouponItemsAreHiddenFromManagementAndUnboundLists() {
+		LocalDateTime now = LocalDateTime.now();
+		sql.update("INSERT INTO coupon(id,name,receive_start,receive_end) VALUES (1,'valid',?,?),(2,'will-delete',?,?)",
+				now.minusHours(1), now.plusHours(1), now.minusHours(1), now.plusHours(1));
+		sql.update("INSERT INTO seckill_item(id,item_type,coupon_id,activity_id,status,created_at) VALUES "
+				+ "(8,2,1,NULL,1,CURRENT_TIMESTAMP),(9,2,2,NULL,1,CURRENT_TIMESTAMP),(12,2,999,NULL,1,CURRENT_TIMESTAMP)");
+		assertEquals(2, items.couponList(1, 20, false, null, false).getTotal());
+		assertEquals(2, items.couponList(1, 20, true, null, false).getTotal());
+		sql.update("DELETE FROM coupon WHERE id=2");
+		var after = items.couponList(1, 20, false, null, false);
+		assertEquals(1, after.getTotal());
+		assertEquals(8L, after.getRecords().getFirst().getId());
+		assertEquals(1, items.couponList(1, 20, true, null, false).getTotal());
+	}
+
+	@Test
+	void deletedProductItemsAreHiddenFromManagementList() {
+		sql.update("INSERT INTO seckill_item(id,item_type,product_id,seckill_price,seckill_stock,sold_count,per_limit,status,created_at) "
+				+ "VALUES (12,1,10,30,5,0,1,1,CURRENT_TIMESTAMP),(13,1,999,10,1,0,1,1,CURRENT_TIMESTAMP)");
+		var page = items.productList(1, 20, false, null, false);
+		assertEquals(2, page.getTotal());
+		assertTrue(page.getRecords().stream().map(v -> v.getId()).allMatch(id -> id == 7L || id == 12L));
+	}
+
+	@Test
+	void danglingActivityIdIsTreatedAsUnboundForFilterEditRebindAndDelete() {
+		LocalDateTime now = LocalDateTime.now();
+		sql.update("INSERT INTO coupon(id,name,receive_start,receive_end) VALUES (1,'valid',?,?)", now.minusHours(1), now.plusHours(1));
+		sql.update("INSERT INTO seckill_item(id,item_type,product_id,product_spec_id,seckill_price,seckill_stock,sold_count,per_limit,status,activity_id,created_at) "
+				+ "VALUES (12,1,10,102,30,5,0,1,1,99,CURRENT_TIMESTAMP)");
+		sql.update("INSERT INTO seckill_item(id,item_type,coupon_id,activity_id,status,created_at) VALUES (8,2,1,99,1,CURRENT_TIMESTAMP)");
+		// 列表显示未绑定，“只看未绑定”和绑定候选都包含失效绑定的遗留项
+		assertEquals(2, items.productList(1, 10, true, null, false).getTotal());
+		assertEquals(2, items.productList(1, 10, false, null, true).getTotal());
+		assertEquals(1, items.couponList(1, 10, true, null, false).getTotal());
+		assertEquals(1, items.couponList(1, 10, false, null, true).getTotal());
+
+		// 失效绑定的商品项可以下架、修改和重新绑定
+		inTransaction(() -> items.updateStatus(12L, 2));
+		inTransaction(() -> items.updateItem(12L, new java.math.BigDecimal("25.00"), 2));
+		assertEquals(0, new java.math.BigDecimal("25.00").compareTo(sql.queryForObject("SELECT seckill_price FROM seckill_item WHERE id=12", java.math.BigDecimal.class)));
+		inTransaction(() -> items.updateStatus(12L, 1));
+		var rebind = request(ACTIVITY, 12L);
+		inTransaction(() -> items.bindActivity(rebind));
+		var bound = itemMapper.selectById(12L);
+		assertEquals(ACTIVITY, bound.getActivityId());
+		assertNotNull(bound.getReservationId());
+		assertEquals(Boolean.FALSE, bound.getStockSettled());
+		assertEquals(95, productStock());
+		assertEquals(25, sql.queryForObject("SELECT stock FROM product_spec WHERE id=102", Integer.class));
+		// 真正绑定到现存活动的秒杀项仍然受保护
+		var protectedError = assertThrows(BusinessException.class, () -> inTransaction(() -> items.removeItem(12L)));
+		assertEquals("请先解除活动绑定后再删除秒杀项", protectedError.getMessage());
+
+		// 失效绑定的券项可直接删除，并归还订单券领取渠道
+		sql.update("UPDATE coupon SET receive_channel=3 WHERE id=1");
+		inTransaction(() -> items.removeItem(8L));
+		assertNull(itemMapper.selectById(8L));
+		assertNull(sql.queryForObject("SELECT receive_channel FROM coupon WHERE id=1", Integer.class));
+	}
+
 	private void addActivity(long id) {
 		LocalDateTime now = LocalDateTime.now();
 		sql.update("INSERT INTO seckill_activity(id,name,activity_type,start_time,end_time,status) VALUES (?,'fixture',1,?,?,1)",
@@ -546,9 +614,13 @@ class SeckillUnbindStockTest {
 	}
 
 	private BindSeckillItemDTO request(long activity) {
+		return request(activity, ITEM);
+	}
+
+	private BindSeckillItemDTO request(long activity, Long... itemIds) {
 		var dto = new BindSeckillItemDTO();
 		dto.setActivityId(activity);
-		dto.setItemIds(List.of(ITEM));
+		dto.setItemIds(List.of(itemIds));
 		return dto;
 	}
 

@@ -58,7 +58,7 @@
             #{id}
         </foreach>
         AND o.status != 0
-        AND (o.seckill_reservation_id = si.reservation_id
+        AND (o.seckill_reservation_id = si.reservation_id COLLATE utf8mb4_unicode_ci
              OR (o.seckill_reservation_id IS NULL AND si.reservation_id IS NULL))
         GROUP BY o.seckill_item_id
     </select>

@@ -2,6 +2,7 @@ package com.nex.nexmart.controller.admin;
 
 import com.nex.nexmart.common.Result;
 import com.nex.nexmart.model.dto.CategoryDTO;
+import com.nex.nexmart.model.dto.CategorySortDTO;
 import com.nex.nexmart.model.entity.Category;
 import com.nex.nexmart.security.SecurityUserDetails;
 import com.nex.nexmart.service.intf.CategoryService;
@@ -45,6 +46,14 @@ public class CategoryController {
     public Result<Void> update(@PathVariable Long id, @Valid @RequestBody CategoryDTO dto) {
         log.info("修改分类：{}", dto);
         categoryService.updateCategory(id, dto);
+        return Result.success();
+    }
+
+    @Operation(summary = "调整分类排序")
+    @PutMapping("/sort")
+    public Result<Void> updateSort(@Valid @RequestBody List<CategorySortDTO> items) {
+        log.info("调整分类排序：{}", items);
+        categoryService.updateSort(items);
         return Result.success();
     }
 

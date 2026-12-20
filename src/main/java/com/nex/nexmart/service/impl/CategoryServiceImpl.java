@@ -6,6 +6,7 @@ import com.nex.nexmart.common.constant.UserRoleConstants;
 import com.nex.nexmart.exception.BusinessException;
 import com.nex.nexmart.mapper.base.ProductMapper;
 import com.nex.nexmart.model.dto.CategoryDTO;
+import com.nex.nexmart.model.dto.CategorySortDTO;
 import com.nex.nexmart.model.entity.Category;
 import com.nex.nexmart.model.entity.product.Product;
 import com.nex.nexmart.service.intf.CategoryService;
@@ -14,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -69,6 +71,13 @@ public class CategoryServiceImpl extends ServiceImpl<CategoryMapper, Category> i
 		}
 		Category category = new Category();
 		BeanUtils.copyProperties(dto, category);
+		// 新增分类默认排在末尾，排序由管理端拖拽调整
+		int maxSort = lambdaQuery().select(Category::getSortOrder).list().stream()
+				.map(Category::getSortOrder)
+				.filter(Objects::nonNull)
+				.max(Integer::compareTo)
+				.orElse(0);
+		category.setSortOrder(maxSort + 1);
 		save(category);
 		// 删除缓存
 		stringRedisTemplate.delete(CATEGORY_LIST_KEY);
@@ -97,6 +106,30 @@ public class CategoryServiceImpl extends ServiceImpl<CategoryMapper, Category> i
 			throw new BusinessException("该分类下有商品，请先删除商品");
 		}
 		removeById(id);
+		stringRedisTemplate.delete(CATEGORY_LIST_KEY);
+		clearHomeSectionAllCache();
+	}
+
+	@Override
+	@Transactional
+	public void updateSort(List<CategorySortDTO> items) {
+		if (items == null || items.isEmpty()) {
+			throw new BusinessException("排序数据不能为空");
+		}
+		if (items.stream().anyMatch(item -> item == null || item.getId() == null)) {
+			throw new BusinessException("排序数据不能为空");
+		}
+		List<Long> ids = items.stream().map(CategorySortDTO::getId).distinct().toList();
+		long existCount = lambdaQuery().in(Category::getId, ids).count();
+		if (existCount != ids.size()) {
+			throw new BusinessException("存在无效的分类，请刷新后重试");
+		}
+		for (CategorySortDTO item : items) {
+			lambdaUpdate()
+					.eq(Category::getId, item.getId())
+					.set(Category::getSortOrder, item.getSortOrder())
+					.update();
+		}
 		stringRedisTemplate.delete(CATEGORY_LIST_KEY);
 		clearHomeSectionAllCache();
 	}

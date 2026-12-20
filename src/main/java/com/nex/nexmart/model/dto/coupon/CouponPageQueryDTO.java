@@ -12,4 +12,5 @@ public class CouponPageQueryDTO {
 	private Integer status;
 	private Integer receiveChannel;
 	private Boolean noReceiveChannel;// 如果无领取渠道,就为true
+	private Boolean notExpired;// 仅看未过期的券(领取截止时间 >= 当前时间)
 }

@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.nex.nexmart.common.PageResult;
 import com.nex.nexmart.exception.BusinessException;
 import com.nex.nexmart.mapper.PointsMallItemMapper;
+import com.nex.nexmart.mapper.SeckillItemMapper;
 import com.nex.nexmart.mapper.base.CategoryMapper;
 import com.nex.nexmart.mapper.CouponUserMapper;
 import com.nex.nexmart.mapper.base.ProductMapper;
@@ -17,6 +18,7 @@ import com.nex.nexmart.model.entity.checkinPoint.PointsMallItem;
 import com.nex.nexmart.model.entity.coupon.Coupon;
 import com.nex.nexmart.model.entity.coupon.CouponUser;
 import com.nex.nexmart.model.entity.product.Product;
+import com.nex.nexmart.model.entity.seckill.SeckillItem;
 import com.nex.nexmart.model.vo.coupon.CouponListVO;
 import com.nex.nexmart.model.vo.coupon.CouponStatsVO;
 import com.nex.nexmart.model.vo.coupon.CouponVO;
@@ -53,6 +55,7 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
 	private final ProductMapper productMapper;
 	private final CouponDescHelper couponDescHelper;
 	private final PointsMallItemMapper pointsMallItemMapper;
+	private final SeckillItemMapper seckillItemMapper;
 
 
 	@Override
@@ -85,6 +88,7 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
 				.eq(dto.getStatus() != null, Coupon::getStatus, dto.getStatus())
 				.eq(dto.getReceiveChannel() != null, Coupon::getReceiveChannel, dto.getReceiveChannel())
 				.isNull(Boolean.TRUE.equals(dto.getNoReceiveChannel()), Coupon::getReceiveChannel)//一定要用isNull 而不是 eq
+				.ge(Boolean.TRUE.equals(dto.getNotExpired()), Coupon::getReceiveEnd, LocalDateTime.now())
 				.orderByDesc(Coupon::getCreatedAt)
 				.page(new Page<>(dto.getCurrent(), dto.getSize()));
 
@@ -144,6 +148,11 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
 						.eq(PointsMallItem::getCouponId, id)) > 0;
 		if (inPointsMall) throw new BusinessException("该券已被用于积分商城中，请先在积分商城管理中删除");
 
+		boolean inSeckillItem = seckillItemMapper.selectCount(
+				new LambdaQueryWrapper<SeckillItem>()
+						.eq(SeckillItem::getCouponId, id)) > 0;
+		if (inSeckillItem) throw new BusinessException("该券已被加入秒杀项中，请先在秒杀项管理中删除对应秒杀项");
+
 		removeById(id);
 	}
 
@@ -181,6 +190,7 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
 		CouponDescHelper.ScopeNameMaps scopeNameMaps = couponDescHelper.buildScopeNameMaps(coupons);
 
 		Map<Long, Long> receivedCountMap = receivedCounts(userId, coupons);
+		LocalDateTime now = LocalDateTime.now();
 		return coupons.stream().map(coupon -> {
 					CouponListVO vo = new CouponListVO();
 					BeanUtils.copyProperties(coupon, vo);
@@ -193,10 +203,13 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
 							scopeNameMaps.getCategoryNameMap(),
 							scopeNameMaps.getProductNameMap());
 
-					vo.setReceivable(isReceivable(coupon, receivedCountMap));
+					String reason = unreceivableReason(coupon, receivedCountMap, now);
+					vo.setReceivable(reason == null);
+					vo.setUnreceivableReason(reason);
 
 					return vo;
-				}).sorted(Comparator.comparing(CouponListVO::getReceivable).reversed())
+				}).sorted(Comparator.comparing(CouponListVO::getReceivable).reversed()
+						.thenComparing(CouponListVO::getReceiveStart, Comparator.nullsLast(Comparator.naturalOrder())))
 				.collect(Collectors.toList());
 	}
 
@@ -209,9 +222,10 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
 
 	private List<Coupon> listCenterCoupons(Integer discountType) {
 		LocalDateTime now = LocalDateTime.now();
+		// 包含未开始的券（前端显示“未开始”），仅排除已过领取截止时间的券
 		return lambdaQuery().eq(Coupon::getStatus, 1).eq(Coupon::getCouponType, 1)
 				.eq(Coupon::getReceiveChannel, 1)
-				.le(Coupon::getReceiveStart, now).ge(Coupon::getReceiveEnd, now)
+				.ge(Coupon::getReceiveEnd, now)
 				.eq(discountType != null, Coupon::getDiscountType, discountType).list();
 	}
 
@@ -224,8 +238,29 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
 	}
 
 	private boolean isReceivable(Coupon coupon, Map<Long, Long> counts) {
-		return (coupon.getTotal() == -1 || coupon.getRemained() > 0)
-				&& coupon.getPerLimit() != null && counts.getOrDefault(coupon.getId(), 0L) < coupon.getPerLimit();
+		return unreceivableReason(coupon, counts, LocalDateTime.now()) == null;
+	}
+
+	/**
+	 * 计算不可领原因，返回 null 表示当前可领。
+	 * 优先级：未开始 > 已过期 > 已抢完 > 已达限领
+	 */
+	private String unreceivableReason(Coupon coupon, Map<Long, Long> counts, LocalDateTime now) {
+		if (coupon.getReceiveStart() != null && now.isBefore(coupon.getReceiveStart())) {
+			return "NOT_STARTED";
+		}
+		if (coupon.getReceiveEnd() != null && now.isAfter(coupon.getReceiveEnd())) {
+			return "EXPIRED";
+		}
+		if (coupon.getTotal() != null && coupon.getTotal() != -1
+				&& coupon.getRemained() != null && coupon.getRemained() <= 0) {
+			return "SOLD_OUT";
+		}
+		if (coupon.getPerLimit() != null
+				&& counts.getOrDefault(coupon.getId(), 0L) >= coupon.getPerLimit()) {
+			return "LIMIT_REACHED";
+		}
+		return null;
 	}
 
 	// ---- 私有方法 ----

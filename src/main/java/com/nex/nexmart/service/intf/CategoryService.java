@@ -1,6 +1,7 @@
 package com.nex.nexmart.service.intf;
 
 import com.nex.nexmart.model.dto.CategoryDTO;
+import com.nex.nexmart.model.dto.CategorySortDTO;
 import com.nex.nexmart.model.entity.Category;
 import com.baomidou.mybatisplus.extension.service.IService;
 import jakarta.validation.Valid;
@@ -22,6 +23,8 @@ public interface CategoryService extends IService<Category> {
 	void updateCategory(Long id, @Valid CategoryDTO dto);
 
 	void removeCategory(Long id);
+
+	void updateSort(List<CategorySortDTO> items);
 
 	Map<Long, String> getCategoryNameMap(List<Long> categoryIds);
 }

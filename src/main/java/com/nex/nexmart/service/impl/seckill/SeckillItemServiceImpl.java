@@ -151,7 +151,8 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 	public void removeItem(Long id) {
 		SeckillItem item = lockItem(id);
 		if (item == null) throw new BusinessException("秒杀项不存在");
-		if (item.getActivityId() != null) throw new BusinessException("请先解除活动绑定后再删除秒杀项");
+		// 活动已被删除时残留的 activity_id 视为未绑定，与列表展示保持一致。
+		if (isBoundToExistingActivity(item)) throw new BusinessException("请先解除活动绑定后再删除秒杀项");
 		if (Objects.equals(item.getItemType(), 1)) {
 			ensureNoOrderWork(item);
 			if (Objects.equals(item.getStatus(), 1)) throw new BusinessException("请先下架秒杀商品再删除");
@@ -169,6 +170,13 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 		return baseMapper.selectForUpdate(id);
 	}
 
+	/**
+	 * 仅当秒杀项指向的活动仍然存在时才视为已绑定；历史遗留的失效 activity_id 一律按未绑定处理。
+	 */
+	private boolean isBoundToExistingActivity(SeckillItem item) {
+		return item.getActivityId() != null && activityMapper.selectById(item.getActivityId()) != null;
+	}
+
 	private void ensureNoOrderWork(SeckillItem item) {
 		if (orderMapper.selectUnfinishedSeckillOrder(item.getId()) != null) {
 			throw new BusinessException("秒杀项还有待付款、待发货或待收货订单，请处理完这些订单后再操作");
@@ -184,7 +192,7 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 	public void updateItem(Long id, BigDecimal seckillPrice,Integer perLimit){
 		SeckillItem item = lockItem(id);
 		if (item == null) throw new BusinessException("秒杀商品不存在");
-		if(item.getActivityId()!=null){
+		if (isBoundToExistingActivity(item)) {
 			throw new BusinessException("已绑定活动商品不允许修改,请先解除绑定");
 		}
 		if(item.getStatus()==1){
@@ -212,7 +220,7 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 		if (!lambdaUpdate().eq(SeckillItem::getId, id).set(SeckillItem::getStatus, status).update()) {
 			throw new BusinessException("秒杀项状态更新失败");
 		}
-		if (item.getActivityId() != null) invalidateItems(item.getItemType(), item.getActivityId());
+		if (isBoundToExistingActivity(item)) invalidateItems(item.getItemType(), item.getActivityId());
 	}
 
 	@Override
@@ -234,7 +242,7 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 			if (!Objects.equals(item.getItemType(), activity.getActivityType())) {
 				throw new BusinessException("秒杀项类型与活动类型不一致");
 			}
-			if (item.getActivityId() != null || !Objects.equals(item.getStatus(), 1)) {
+			if (isBoundToExistingActivity(item) || !Objects.equals(item.getStatus(), 1)) {
 				throw new BusinessException("请选择已上架且未绑定的秒杀项");
 			}
 			if (productActivity) {
@@ -255,8 +263,14 @@ public class SeckillItemServiceImpl extends ServiceImpl<SeckillItemMapper, Secki
 		// 商品主表先于规格行更新，多商品统一按商品 ID 加锁。
 		if (productActivity) items.sort(Comparator.comparing(SeckillItem::getProductId).thenComparing(SeckillItem::getId));
 		for (SeckillItem item : items) {
-			var update = lambdaUpdate().eq(SeckillItem::getId, item.getId()).isNull(SeckillItem::getActivityId)
-					.set(SeckillItem::getActivityId, activity.getId());
+			var update = lambdaUpdate().eq(SeckillItem::getId, item.getId());
+			if (item.getActivityId() == null) {
+				update.isNull(SeckillItem::getActivityId);
+			} else {
+				// 失效的旧 activity_id 允许被本次绑定覆盖。
+				update.eq(SeckillItem::getActivityId, item.getActivityId());
+			}
+			update.set(SeckillItem::getActivityId, activity.getId());
 			if (productActivity) {
 				updateProductStock(item, -remainingStock(item));
 				update.set(SeckillItem::getReservationId, UUID.randomUUID().toString())
