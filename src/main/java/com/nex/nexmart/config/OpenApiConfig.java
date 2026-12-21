@@ -18,7 +18,7 @@ public class OpenApiConfig {
 		return new OpenAPI()
 				.info(new Info()
 						.title("NexMart API")
-						.version("2.2.2")
+						.version("2.2.3")
 						.description("NexMart e-commerce backend API"))
 				.addSecurityItem(new SecurityRequirement().addList(JWT_SCHEME))
 				.components(new Components().addSecuritySchemes(JWT_SCHEME,
