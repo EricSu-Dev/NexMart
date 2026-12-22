@@ -63,6 +63,19 @@ class RagServicesTest {
 	}
 
 	@Test
+	void customerServiceChapterUsesActualNavigationName() throws IOException {
+		var chat = new RagDocumentLoader().load().stream()
+				.filter(chunk -> "人工客服".equals(chunk.title())).findFirst().orElseThrow();
+		var seed = seedRows().stream().filter(row -> "人工客服".equals(row.title())).findFirst().orElseThrow();
+
+		assertTrue(chat.content().contains("「人工客服」"), chat.content());
+		assertFalse(chat.content().contains("客服中心"), chat.content());
+		assertTrue(seed.content().contains("「人工客服」"), seed.content());
+		assertFalse(seed.content().contains("客服中心"), seed.content());
+		assertFalse(seed.tags().contains("客服中心"), seed.tags());
+	}
+
+	@Test
 	void keywordSeedStaysAlignedWithMarkdownChapters() throws IOException {
 		List<RuleSection> sections = sections();
 		List<SeedRow> rows = seedRows();

@@ -72,9 +72,45 @@ class AiHomeRecommendationServiceTest {
 		assertNull(reason.explanation());
 	}
 
+	@Test
+	void zeroNegativeAndMissingSalesAreNotFactsOrSellingPoints() {
+		for (Integer sales : java.util.Arrays.asList(0, -3, null)) {
+			ChatClient client = ChatClient.create(prompt -> {
+				String system = prompt.getSystemMessage().getText();
+				String input = prompt.getUserMessage().getText();
+				assertTrue(system.contains("facts 未列出的销量"), system);
+				assertTrue(system.contains("不得据此说畅销"), system);
+				assertFalse(input.contains("站内已售"), input);
+				assertFalse(input.contains("畅销"), input);
+				return new ChatResponse(List.of(new Generation(new AssistantMessage("可结合价格和库存判断。"))));
+			});
+
+			var reason = service(RecommendationSource.PURCHASE_HISTORY, client, sales).explain(7L, 91L, true);
+
+			assertTrue(reason.facts().stream().noneMatch(fact -> fact.contains("已售")), reason.facts().toString());
+			assertEquals("可结合价格和库存判断。", reason.explanation());
+		}
+	}
+
+	@Test
+	void positiveSalesRemainsAVerifiableFact() {
+		ChatClient client = ChatClient.create(prompt -> {
+			assertTrue(prompt.getUserMessage().getText().contains("站内已售 38 件"));
+			return new ChatResponse(List.of(new Generation(new AssistantMessage("站内已售 38 件可作为参考。"))));
+		});
+
+		var reason = service(RecommendationSource.PURCHASE_HISTORY, client, 38).explain(7L, 91L, true);
+
+		assertTrue(reason.facts().contains("站内已售 38 件。"));
+	}
+
 	private AiHomeRecommendationService service(RecommendationSource source, ChatClient client) {
+		return service(source, client, 38);
+	}
+
+	private AiHomeRecommendationService service(RecommendationSource source, ChatClient client, Integer sales) {
 		ProductVO product = ProductVO.builder().id(91L).name("轻便头戴耳机").description("耳罩可折叠。").categoryName("耳机")
-				.price(new BigDecimal("299")).discountedPrice(new BigDecimal("259")).stock(2).sales(38).build();
+				.price(new BigDecimal("299")).discountedPrice(new BigDecimal("259")).stock(2).sales(sales).build();
 		var section = (HomeSectionService) Proxy.newProxyInstance(HomeSectionService.class.getClassLoader(),
 				new Class<?>[]{HomeSectionService.class}, (proxy, method, args) -> {
 					assertEquals("getRecommendations", method.getName());

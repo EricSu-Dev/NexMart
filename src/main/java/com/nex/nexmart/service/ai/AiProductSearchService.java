@@ -18,8 +18,11 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -33,6 +36,18 @@ public class AiProductSearchService {
 	private static final Set<String> SORT_FIELDS = Set.of("price", "sales", "time");
 	private static final Set<String> SORT_ORDERS = Set.of("asc", "desc");
 	private static final BigDecimal PRICE_LIMIT = new BigDecimal("99999999.99");
+	private static final Pattern APPLE_TABLET_ACCESSORY = Pattern.compile(
+			"苹果平板(?:电脑)?(?:的|专用|用的|配套的|配套|用)?(?:保护|壳套|壳|套|钢化|膜|贴膜|支架|键盘|充电|数据线|耳机|手写|触控|笔|鼠标|收纳|内胆|包)"
+					+ "|苹果平板.{0,10}(?:保护套|保护壳|保护膜|钢化膜|贴膜|支架|键盘|充电器|数据线|耳机|手写笔|触控笔|收纳包|内胆包)");
+	private static final Pattern APPLE_TABLET_COMPARISON = Pattern.compile(
+			"苹果平板(?:电脑)?(?:和|与|跟|还是|对比|比较|pk|vs)"
+					+ "|(?:对比|比较|和|与|跟).{0,12}苹果(?:平板|平板电脑)",
+			Pattern.CASE_INSENSITIVE);
+	private static final Pattern APPLE_TABLET_EXCLUSION = Pattern.compile(
+			"(?:不要|不想要|不想买|不考虑|排除|除了|去掉|别买|不选).{0,6}苹果平板"
+					+ "|苹果平板(?:电脑)?(?:除外|不要|不考虑|算了)");
+	private static final Pattern MODEL_TOKEN = Pattern.compile(
+			"(?i)(?<![a-z0-9])(?:air|pro|mini|plus|max|m\\d{1,2}|\\d{1,2}(?:\\.\\d+)?(?:英寸|寸)|\\d{1,3}(?:\\s?(?:gb|g|tb))|\\d{4}款)(?![a-z0-9])");
 	private static final Filters EMPTY = new Filters(null, null, null, null, false, null, null);
 	private static final String PROMPT = """
 			你是商城商品搜索条件解析器。把用户本轮搜索需求转换成一个 JSON 条件补丁。
@@ -63,7 +78,7 @@ public class AiProductSearchService {
 					+ "\n用户本轮需求：" + question;
 			JsonNode patch = OUTPUT.call(chatClient, buildPrompt(categories), input);
 			if (patch == null) throw invalidPlan();
-			Filters filters = merge(patch, base, categories.keySet());
+			Filters filters = normalizeAliases(question, merge(patch, base, categories.keySet()), categories);
 			return new SearchPlan(filters, filters.categoryId() == null ? null : categories.get(filters.categoryId()));
 		} catch (BusinessException error) {
 			throw error;
@@ -115,6 +130,9 @@ public class AiProductSearchService {
 		if (digital != null) {
 			examples.add("“想买个苹果手机” → {\"keyword\":\"iPhone\",\"categoryId\":" + digital
 					+ "}；“想买点苹果吃” → {\"keyword\":\"苹果\"}");
+			examples.add("“想买苹果平板” → {\"keyword\":\"iPad\",\"categoryId\":" + digital + "}");
+			examples.add("“苹果平板”可写“iPad”（仅限明确的品牌+平板购买需求，保留型号与预算；对比、排除或配件不改写）；"
+					+ "“苹果”“苹果汁”等水果语境不能改成数码品牌");
 		}
 		if (snack != null) {
 			examples.add("“想买点辣的零食” → {\"keyword\":\"辣\",\"categoryId\":" + snack + "}");
@@ -122,6 +140,47 @@ public class AiProductSearchService {
 		var prompt = new StringBuilder(PROMPT).append("示例（分类 ID 必须取自本次在售分类）：\n");
 		for (String example : examples) prompt.append("- ").append(example).append('\n');
 		return prompt.toString();
+	}
+
+	static Filters normalizeAliases(String question, Filters filters, Map<Long, String> categories) {
+		if (question == null || question.isBlank() || filters == null) return filters;
+		String compact = question.replaceAll("\\s|\\p{Z}", "");
+		if (!compact.contains("苹果平板")) return filters;
+		if (APPLE_TABLET_ACCESSORY.matcher(compact).find()
+				|| APPLE_TABLET_COMPARISON.matcher(compact).find()
+				|| APPLE_TABLET_EXCLUSION.matcher(compact).find()) return filters;
+		Long digital = categoryIdOf(categories, "数码电子");
+		if (digital == null) return filters;
+		String keyword = filters.keyword();
+		if (keyword != null && keyword.toLowerCase(Locale.ROOT).contains("ipad")) {
+			return new Filters(keyword, digital, filters.minPrice(), filters.maxPrice(),
+					filters.inStock(), filters.sortBy(), filters.sortOrder());
+		}
+		LinkedHashSet<String> models = new LinkedHashSet<>();
+		collectModels(question, models);
+		collectModels(keyword, models);
+		String normalized = models.isEmpty() ? "iPad" : "iPad " + String.join(" ", models);
+		return new Filters(normalized, digital, filters.minPrice(), filters.maxPrice(),
+				filters.inStock(), filters.sortBy(), filters.sortOrder());
+	}
+
+	private static void collectModels(String text, Set<String> models) {
+		if (text == null || text.isBlank()) return;
+		Matcher matcher = MODEL_TOKEN.matcher(text);
+		while (matcher.find()) models.add(canonicalModel(matcher.group()));
+	}
+
+	private static String canonicalModel(String token) {
+		String compact = token.replaceAll("\\s+", "");
+		String lower = compact.toLowerCase(Locale.ROOT);
+		return switch (lower) {
+			case "air" -> "Air";
+			case "pro" -> "Pro";
+			case "mini" -> "mini";
+			case "plus" -> "Plus";
+			case "max" -> "Max";
+			default -> compact.toUpperCase(Locale.ROOT);
+		};
 	}
 
 	private static Long categoryIdOf(Map<Long, String> categories, String name) {

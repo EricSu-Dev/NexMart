@@ -667,6 +667,218 @@ class AiToolChatRegressionTest {
 	}
 
 	@Test
+	void aiSearchBudgetHelpUsesRetrievedRuleDirectlyWithCitation() throws Exception {
+		String rule = "点击「继续筛选」可沿用已有条件。例如先搜「300 元以内的电饭煲」，再说「预算再降 50」，"
+				+ "目标上限为 250 元。想去掉价格限制可说「取消预算」。想清空全部旧条件，请点击「开始新搜索」。";
+		var rag = new RagRetrievalService(null, null) {
+			@Override public RagSearchResult searchForAnswer(String query, int topK) {
+				return RagSearchResult.fromHits(List.of(new RagHit(new RagChunk("ai_search",
+						"AI 搜索与继续筛选", "test.md", 0, rule), 0.95)));
+			}
+		};
+		try (var f = new Fixture(List.of(), false, false, false, rag, null)) {
+			f.finalText = "不应交给模型自由发挥";
+			String answer = f.ask(7L, 31L, "AI 搜索怎么清掉之前的预算？", null);
+
+			assertTrue(f.requests.isEmpty(), "规则帮助应直接交付已检索到的规则，不交给模型猜测");
+			assertTrue(answer.contains("取消预算"), answer);
+			assertTrue(answer.contains("保留其他条件"), answer);
+			assertTrue(answer.contains("开始新搜索"), answer);
+			assertTrue(answer.contains("清空全部筛选"), answer);
+			assertTrue(answer.contains("参考来源：[1] AI 搜索与继续筛选"), answer);
+			assertFalse(answer.contains("清空搜索记录"), answer);
+			assertEquals(1, f.writes.size());
+			assertEquals(answer.replace("[DONE]", ""), f.writes.getFirst().split("/", 3)[2]);
+		}
+	}
+
+	@Test
+	void aiSearchBudgetHelpCitesOnlyMatchedRuleWhenOtherHitsComeFirst() throws Exception {
+		String rule = "点击「继续筛选」可沿用已有条件。想去掉价格限制可说「取消预算」。想清空全部旧条件，请点击「开始新搜索」。";
+		var other = new RagHit(new RagChunk("other", "促销活动", "test.md", 0, "其他规则。"), 0.99);
+		var matched = new RagHit(new RagChunk("ai_search", "AI 搜索与继续筛选", "test.md", 0, rule), 0.95);
+		var rag = new RagRetrievalService(null, null) {
+			@Override public RagSearchResult searchForAnswer(String query, int topK) {
+				return RagSearchResult.fromHits(List.of(other, matched));
+			}
+		};
+		try (var f = new Fixture(List.of(), false, false, false, rag, null)) {
+			f.finalText = "不应交给模型自由发挥";
+			String answer = f.ask(7L, 31L, "AI 搜索怎么清掉之前的预算？", null);
+
+			assertTrue(f.requests.isEmpty(), answer);
+			assertTrue(answer.contains("开始新搜索」。[1]"), answer);
+			assertTrue(answer.contains("参考来源：[1] AI 搜索与继续筛选"), answer);
+			assertFalse(answer.contains("[2]"), answer);
+			assertFalse(answer.contains("促销活动"), answer);
+		}
+	}
+
+	@Test
+	void mixedAiSearchBudgetHelpDoesNotSwallowOtherShoppingRequest() throws Exception {
+		String rule = "想去掉价格限制可说「取消预算」。想清空全部旧条件，请点击「开始新搜索」。";
+		var rag = new RagRetrievalService(null, null) {
+			@Override public RagSearchResult searchForAnswer(String query, int topK) {
+				return RagSearchResult.fromHits(List.of(new RagHit(new RagChunk("ai_search",
+						"AI 搜索与继续筛选", "test.md", 0, rule), 0.95)));
+			}
+		};
+		try (var f = new Fixture(List.of(), false, false, false, rag, null)) {
+			f.finalText = "取消预算可保留其他条件，同时为你推荐手机。";
+			String answer = f.ask(7L, 31L, "AI 搜索怎么清掉之前的预算，顺便推荐一款手机", null);
+
+			assertEquals(1, f.requests.size(), answer);
+			assertEquals("取消预算可保留其他条件，同时为你推荐手机。[DONE]", answer);
+			assertFalse(answer.contains("开始新搜索。[1]"), answer);
+		}
+	}
+
+	@Test
+	void aiSearchBudgetHelpFallsBackWhenRetrievalThrows() throws Exception {
+		var rag = new RagRetrievalService(null, null) {
+			@Override public RagSearchResult searchForAnswer(String query, int topK) {
+				throw new IllegalStateException("retrieval failed");
+			}
+		};
+		try (var f = new Fixture(List.of(), false, false, false, rag, null)) {
+			f.finalText = "暂未查到相关规定。";
+			String answer = f.ask(7L, 31L, "AI 搜索怎么清掉之前的预算？", null);
+
+			assertEquals(1, f.requests.size(), answer);
+			assertEquals("暂未查到相关规定。[DONE]", answer);
+			assertFalse(answer.contains("取消预算"), answer);
+		}
+	}
+
+	@Test
+	void aiSearchBudgetHelpFallsBackWhenRuleEvidenceIsNotRelevant() throws Exception {
+		var rag = new RagRetrievalService(null, null) {
+			@Override public RagSearchResult searchForAnswer(String query, int topK) {
+				return RagSearchResult.fromHits(List.of());
+			}
+		};
+		try (var f = new Fixture(List.of(), false, false, false, rag, null)) {
+			f.finalText = "暂未查到相关规定。";
+			String answer = f.ask(7L, 31L, "AI 搜索怎么清掉之前的预算？", null);
+
+			assertEquals(1, f.requests.size(), "低相关时仍交给原模型与拒答链路");
+			assertEquals("暂未查到相关规定。[DONE]", answer);
+			assertFalse(answer.contains("取消预算"), answer);
+		}
+	}
+
+	@Test
+	void budgetHelpRouteDoesNotStealOperationsOrOtherRuleQuestions() throws Exception {
+		var rag = new RagRetrievalService(null, null) {
+			@Override public RagSearchResult searchForAnswer(String query, int topK) {
+				return RagSearchResult.fromHits(List.of(new RagHit(new RagChunk("ai_search",
+						"AI 搜索与继续筛选", "test.md", 0, "想去掉价格限制可说「取消预算」。"), 0.95)));
+			}
+		};
+		try (var f = new Fixture(List.of(), false, false, false, rag, null)) {
+			for (String question : List.of("如何删除对话记录", "只取消价格限制", "促销商品能否用订单券", "取消预算")) {
+				f.finalText = "模型回复：" + question;
+				String answer = f.ask(7L, 31L, question, null);
+				assertEquals("模型回复：" + question + "[DONE]", answer, question);
+				assertTrue(f.lookups.stream().noneMatch(item -> item.startsWith("rules:")), question);
+			}
+			assertEquals(4, f.requests.size());
+		}
+	}
+
+	@Test
+	void attachedProductFactsAreInjectedIntoModelPromptAndSwitchFollowsSessionContext() throws Exception {
+		try (var f = new Fixture(List.of(), false, false, false)) {
+			f.productContexts.put(11L, "【当前咨询商品】\n商品名称：乐事薯片60g\n标价：7.50 元\n"
+					+ "适用促销：暂无适用于当前商品的进行中促销活动。");
+			f.productContexts.put(12L, "【当前咨询商品】\n商品名称：薯愿原味薯片\n标价：6.00 元\n"
+					+ "适用促销：测试满减（满 20 元减 3 元，有效期至 2026-12-31 23:59）。");
+			f.finalText = "以下只回答当前咨询商品。";
+
+			f.askProduct(7L, 31L, "这件商品现在多少钱？有哪些规格可选？", 11L);
+			String firstSystem = f.requests.getFirst().path("messages").get(0).path("content").asText();
+			String firstCurrent = lastMessage(f.requests.getFirst());
+			assertTrue(firstCurrent.contains("乐事薯片60g"), firstCurrent);
+			assertTrue(firstCurrent.contains("适用促销：暂无适用于当前商品的进行中促销活动"), firstCurrent);
+			assertTrue(firstSystem.contains("历史消息或其他资料中出现的商品不能覆盖当前咨询对象"), firstSystem);
+			assertTrue(firstSystem.contains("若本轮明确点名其他商品或要求对比"), firstSystem);
+			assertTrue(firstSystem.contains("不得用其他商品代替"), firstSystem);
+
+			f.askProduct(7L, 31L, "换成这件，现在有什么优惠？", 12L);
+			String secondCurrent = lastMessage(f.requests.get(1));
+			assertTrue(secondCurrent.contains("薯愿原味薯片"), secondCurrent);
+			assertTrue(secondCurrent.contains("测试满减"), secondCurrent);
+			assertFalse(secondCurrent.contains("乐事薯片60g"), secondCurrent);
+			assertEquals(List.of("currentProduct:11", "currentProduct:12"),
+					f.lookups.stream().filter(item -> item.startsWith("currentProduct:")).toList());
+		}
+	}
+
+	@Test
+	void explicitOrderQuestionDropsAttachedProductContext() throws Exception {
+		try (var f = new Fixture(List.of(tool("order_detail")), false, false, false)) {
+			f.productContexts.put(11L, "【当前咨询商品】\n商品名称：不应注入的当前商品");
+			f.orderDetailsText = "【当前咨询订单】\n订单号：NX20260001\n订单状态：待发货\n"
+					+ "下一步可做：等待商家处理发货，可在「我的订单」查看详情。";
+			f.finalText = "这笔订单待发货。";
+			String answer = String.join("", f.service.chatEvents(7L, 31L,
+							"订单号 NX20260001 现在是什么状态？", 11L, null, null, true)
+					.filter(event -> event.text() != null).map(AiChatService.ChatEvent::text)
+					.collectList().block(Duration.ofSeconds(8)));
+
+			assertTrue(answer.contains("待发货"), answer);
+			String current = lastMessage(f.requests.getFirst());
+			assertTrue(current.contains("本轮有待核验的指定订单"), current);
+			assertFalse(current.contains("不应注入的当前商品"), current);
+			assertEquals(List.of("orderNo:7:NX20260001", "detail:73"),
+					f.lookups.stream().filter(item -> !item.startsWith("rules:")).toList());
+			String system = f.requests.getFirst().path("messages").get(0).path("content").asText();
+			assertTrue(system.contains("不把当前咨询商品当作该订单商品"), system);
+		}
+	}
+
+	@Test
+	void unavailableAttachedProductStillGetsSafeFallbackContext() throws Exception {
+		try (var f = new Fixture(List.of(), false, false, false)) {
+			f.finalText = "商品资料暂时无法核实，请返回商品详情页查看。";
+			String answer = f.askProduct(7L, 31L, "有什么口味？", 99L);
+
+			assertEquals(1, f.requests.size());
+			String current = lastMessage(f.requests.getFirst());
+			assertTrue(current.contains("商品资料暂时无法核实"), current);
+			assertTrue(answer.contains("暂时无法核实"), answer);
+		}
+	}
+
+	@Test
+	void systemPromptUsesActualNavigationNameForCustomerService() throws Exception {
+		try (var f = new Fixture(List.of(), false, false, false)) {
+			f.ask(7L, 31L, "你好", null);
+			String system = f.requests.getFirst().path("messages").get(0).path("content").asText();
+			assertTrue(system.contains("导航栏「人工客服」"), system);
+			assertFalse(system.contains("客服中心"), system);
+		}
+	}
+
+	@Test
+	void orderDetailGuidanceRequiresVerifiedStatusAndNextStep() throws Exception {
+		try (var f = new Fixture(List.of(tool("order_detail")), false, false, false)) {
+			f.orderDetailsText = "【当前咨询订单】\n订单状态：待发货\n"
+					+ "下一步可做：等待商家处理发货，可在「我的订单」查看发货进度。";
+			f.ask(7L, 31L, "订单号 NX20260001 现在是什么状态？接下来可以做什么？", 71L);
+
+			String system = f.requests.getFirst().path("messages").get(0).path("content").asText();
+			assertTrue(system.contains("订单详情中的「下一步可做」"), system);
+			assertTrue(f.lastFacts().contains("下一步可做：等待商家处理发货"), f.lastFacts());
+		}
+	}
+
+	private static String lastMessage(JsonNode request) {
+		var messages = request.path("messages");
+		return messages.get(messages.size() - 1).path("content").asText();
+	}
+
+	@Test
 	void noToolRequestProducesNoProgressAndSimpleCountLimitRemainsDeterministic() throws Exception {
 		try (var f = new Fixture(List.of(), false, false, false)) {
 			var events = f.events(7L, 31L, "你好", null).collectList().block(Duration.ofSeconds(8));
@@ -861,6 +1073,8 @@ class AiToolChatRegressionTest {
 		final List<String> associations = new CopyOnWriteArrayList<>();
 		final List<AiMessage> history = new CopyOnWriteArrayList<>();
 		final List<JsonNode> requests = new CopyOnWriteArrayList<>();
+		final java.util.Map<Long, String> productContexts = new java.util.concurrent.ConcurrentHashMap<>();
+		volatile String orderDetailsText;
 		final CountDownLatch release = new CountDownLatch(1);
 		final CountDownLatch closed = new CountDownLatch(1);
 		final CountDownLatch finalWaiting = new CountDownLatch(1);
@@ -997,6 +1211,12 @@ class AiToolChatRegressionTest {
 					lookups.add("points:" + userId);
 					return "当前积分余额：110 积分";
 				}
+				@Override public String queryCurrentProduct(Long productId) {
+					lookups.add("currentProduct:" + productId);
+					String value = productContexts.get(productId);
+					if (value == null) throw new IllegalStateException("product context unavailable");
+					return value;
+				}
 				@Override Order findCurrentOrder(Long userId, Long orderId, boolean addressOnly) {
 					lookups.add("order:" + userId + ":" + orderId);
 					if (orderId != 71L || userId != 7L) return null;
@@ -1010,7 +1230,7 @@ class AiToolChatRegressionTest {
 				}
 				@Override String describeCurrentOrder(Order order) {
 					lookups.add("detail:" + order.getId());
-					return "本人订单详情 " + order.getId();
+					return orderDetailsText == null ? "本人订单详情 " + order.getId() : orderDetailsText;
 				}
 				@Override public String queryOrderCounts(Long userId, List<Integer> statuses) {
 					lookups.add("separate:" + userId + ":" + statuses);
@@ -1086,6 +1306,12 @@ class AiToolChatRegressionTest {
 		String ask(Long user, Long session, String question, Long order) {
 			return String.join("", events(user, session, question, order).filter(e -> e.text() != null)
 					.map(AiChatService.ChatEvent::text).collectList().block(Duration.ofSeconds(8)));
+		}
+
+		String askProduct(Long user, Long session, String question, Long productId) {
+			return String.join("", service.chatEvents(user, session, question, productId, null, null, true)
+					.filter(e -> e.text() != null).map(AiChatService.ChatEvent::text)
+					.collectList().block(Duration.ofSeconds(8)));
 		}
 
 		String lastFacts() {

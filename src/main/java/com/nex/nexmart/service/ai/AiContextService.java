@@ -34,6 +34,7 @@ import java.time.DayOfWeek;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -80,20 +81,46 @@ public class AiContextService {
 						.select(ProductSpec::getSpecName, ProductSpec::getStock)
 						.eq(ProductSpec::getProductId, productId)
 						.orderByAsc(ProductSpec::getSort, ProductSpec::getId));
-		Promotion promotion = product.getPrice() == null ? null
-				: promotionService.getActivePromotion(productId, product.getCategoryId(), product.getPrice());
-		BigDecimal discountedPrice = promotion == null ? null
-				: promotionService.calcDiscountedPrice(product.getPrice(), promotion);
-		return formatCurrentProduct(product, specs, discountedPrice);
+		Promotion promotion = null;
+		BigDecimal discountedPrice = null;
+		boolean promotionUnavailable = false;
+		if (product.getPrice() != null) {
+			try {
+				promotion = promotionService.getActivePromotion(productId, product.getCategoryId(), product.getPrice());
+				discountedPrice = promotion == null ? null
+						: promotionService.calcDiscountedPrice(product.getPrice(), promotion);
+			} catch (RuntimeException e) {
+				promotionUnavailable = true;
+				log.warn("AI 当前商品促销查询失败: {}", e.getClass().getSimpleName());
+			}
+		}
+		return formatCurrentProduct(product, specs, discountedPrice, promotion, promotionUnavailable);
 	}
 
 	static String formatCurrentProduct(Product product, List<ProductSpec> specs, BigDecimal discountedPrice) {
+		return formatCurrentProduct(product, specs, discountedPrice, null, false);
+	}
+
+	static String formatCurrentProduct(Product product, List<ProductSpec> specs, BigDecimal discountedPrice,
+	                                    Promotion promotion) {
+		return formatCurrentProduct(product, specs, discountedPrice, promotion, false);
+	}
+
+	static String formatCurrentProduct(Product product, List<ProductSpec> specs, BigDecimal discountedPrice,
+	                                    Promotion promotion, boolean promotionUnavailable) {
 		StringBuilder context = new StringBuilder("【当前咨询商品】\n商品名称：").append(product.getName());
 		if (product.getPrice() != null) {
 			context.append("\n标价：").append(product.getPrice().toPlainString()).append(" 元");
 		}
 		if (discountedPrice != null) {
 			context.append("\n当前促销价：").append(discountedPrice.toPlainString()).append(" 元");
+		}
+		if (promotionUnavailable) {
+			context.append("\n适用促销：暂时无法核实当前促销活动，请稍后查看商品详情（优惠券以个人券包和结算页为准）");
+		} else if (promotion != null) {
+			context.append("\n适用促销：").append(formatPromotion(promotion));
+		} else {
+			context.append("\n适用促销：暂无适用于当前商品的进行中促销活动（优惠券以个人券包和结算页为准）");
 		}
 		if (ProductStatusConstant.SOLD_OUT.equals(product.getStatus())) {
 			context.append("\n销售状态：已售空");
@@ -109,6 +136,26 @@ public class AiContextService {
 			context.append("\n商品介绍：").append(description, 0, end);
 		}
 		return context.toString();
+	}
+
+	static String formatPromotion(Promotion promotion) {
+		String name = StringUtils.hasText(promotion.getName()) ? promotion.getName().strip() : "当前促销活动";
+		List<String> details = new ArrayList<>();
+		boolean threshold = promotion.getMinAmount() != null && promotion.getMinAmount().signum() > 0;
+		if (Integer.valueOf(1).equals(promotion.getType())) {
+			if (threshold && promotion.getDiscountAmount() != null) {
+				details.add("满 " + money(promotion.getMinAmount()) + " 元减 " + money(promotion.getDiscountAmount()) + " 元");
+			} else if (promotion.getDiscountAmount() != null) {
+				details.add("减 " + money(promotion.getDiscountAmount()) + " 元");
+			}
+		} else if (Integer.valueOf(2).equals(promotion.getType()) && promotion.getDiscountRate() != null) {
+			details.add((threshold ? "满 " + money(promotion.getMinAmount()) + " 元享 " : "")
+					+ money(promotion.getDiscountRate().multiply(BigDecimal.TEN)) + " 折");
+		}
+		if (promotion.getEndTime() != null) {
+			details.add("有效期至 " + promotion.getEndTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
+		}
+		return details.isEmpty() ? name : name + "（" + String.join("，", details) + "）";
 	}
 
 	private static void appendProductSpecs(StringBuilder context, List<ProductSpec> specs) {
@@ -329,7 +376,25 @@ public class AiContextService {
 		String orderCouponLabel = StringUtils.hasText(order.getOrderCouponName())
 				? "订单券优惠（" + order.getOrderCouponName() + "）" : "订单券优惠";
 		appendDiscount(facts, orderCouponLabel, order.getOrderCouponDiscount());
+		facts.append("\n下一步可做：").append(orderNextStep(order.getStatus()));
 		return facts.toString();
+	}
+
+	private static String orderNextStep(Integer status) {
+		if (status == null) return "可打开「我的订单」查看订单详情；如需帮助请联系人工客服。";
+		return switch (status) {
+			case OrderStatusConstants.CANCELLED ->
+					"可在「我的订单」查看记录，或选择「再次购买」重新加入购物车；再次购买前请核对规格、库存和当前价格。";
+			case OrderStatusConstants.PENDING_PAYMENT ->
+					"可前往「我的订单」→「待付款」继续支付，或主动取消订单；下单 15 分钟未付款会自动取消。";
+			case OrderStatusConstants.PENDING_DELIVERY ->
+					"等待商家处理发货，可在「我的订单」查看详情；如对发货有疑问，可联系人工客服。";
+			case OrderStatusConstants.PENDING_RECEIPT ->
+					"收到商品并核对无误后，可在「我的订单」→「待收货」点击「确认收货」；尚未收到商品请先核对订单信息或联系人工客服。";
+			case OrderStatusConstants.COMPLETED ->
+					"未评价的商品可在「我的订单」评价；订单完成后 7 天内且未申请过该商品售后、有可退金额时可申请退货退款；也可选择「再次购买」，再次购买前请核对规格、库存和当前价格。";
+			default -> "可打开「我的订单」查看订单详情；如需帮助请联系人工客服。";
+		};
 	}
 
 	private static void appendDiscount(StringBuilder facts, String label, BigDecimal discount) {

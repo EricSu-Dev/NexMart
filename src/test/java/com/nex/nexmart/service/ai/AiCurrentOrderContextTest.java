@@ -231,6 +231,39 @@ class AiCurrentOrderContextTest {
 	}
 
 	@Test
+	void orderFactsTellStatusSpecificNextAction() {
+		assertNextStep(1, "继续支付", "取消订单");
+		assertNextStep(2, "等待商家处理发货", "查看详情");
+		assertNextStep(3, "确认收货", "核对订单信息");
+		assertNextStep(4, "评价", "申请退货退款", "再次购买");
+		assertNextStep(0, "再次购买");
+		assertNextStep(null, "「我的订单」", "人工客服");
+		String pendingDelivery = AiContextService.formatCurrentOrder(orderWithStatus(2));
+		assertFalse(pendingDelivery.contains("查看发货进度"), pendingDelivery);
+		String completed = AiContextService.formatCurrentOrder(orderWithStatus(4));
+		assertTrue(completed.contains("未评价的商品"), completed);
+		assertTrue(completed.contains("订单完成后 7 天内"), completed);
+		assertTrue(completed.contains("未申请过该商品售后"), completed);
+		assertTrue(completed.contains("有可退金额"), completed);
+		String cancelled = AiContextService.formatCurrentOrder(orderWithStatus(0));
+		assertTrue(cancelled.contains("可在「我的订单」查看记录"), cancelled);
+	}
+
+	private static Order orderWithStatus(Integer status) {
+		Order order = new Order();
+		order.setStatus(status);
+		return order;
+	}
+
+	private void assertNextStep(Integer status, String... expected) {
+		Order order = new Order();
+		order.setStatus(status);
+		String facts = AiContextService.formatCurrentOrder(order);
+		assertTrue(facts.contains("下一步可做："), facts);
+		for (String item : expected) assertTrue(facts.contains(item), facts);
+	}
+
+	@Test
 	void describesOnlyItemsFromTheVerifiedOrderAndShowsRecordedDiscounts() {
 		Order order = new Order();
 		order.setId(21L);

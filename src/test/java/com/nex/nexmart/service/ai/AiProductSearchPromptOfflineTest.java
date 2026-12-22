@@ -172,6 +172,106 @@ class AiProductSearchPromptOfflineTest {
 	}
 
 	@Test
+	void appleTabletAliasNormalizesOnlyExplicitTabletIntentAndKeepsBudget() throws Exception {
+		String prompt = AiProductSearchService.buildPrompt(CATEGORIES);
+		assertTrue(prompt.contains("“苹果平板”可写“iPad”"), prompt);
+		assertTrue(prompt.contains("“苹果”“苹果汁”等水果语境不能改成数码品牌"), prompt);
+		assertTrue(prompt.contains("“想买苹果平板” → {\"keyword\":\"iPad\",\"categoryId\":1}"), prompt);
+
+		try (var peer = new StructuredOutputPeer(
+				"{\"keyword\":\"苹果平板\",\"maxPrice\":3000}",
+				"{\"keyword\":\"苹果\"}",
+				"{\"keyword\":\"苹果汁\"}",
+				"{\"keyword\":\"iPhone\",\"categoryId\":1}",
+				"{\"keyword\":\"iPad Air\",\"categoryId\":1}",
+				"{\"keyword\":\"菠萝\",\"categoryId\":9}",
+				"{\"keyword\":\"菠萝\",\"categoryId\":9}",
+				"{\"keyword\":\"番茄 薯片\",\"categoryId\":7}",
+				"{\"keyword\":\"苹果平板保护壳\"}",
+				"{\"maxPriceDelta\":-500}")) {
+			var service = service(peer.client(), CATEGORIES);
+			var tablet = service.interpret("预算3000以内的苹果平板", null);
+			assertEquals(new AiProductSearchService.Filters("iPad", 1L, null, new BigDecimal("3000"),
+					false, null, null), tablet.filters());
+			assertEquals("数码电子", tablet.categoryName());
+
+			assertEquals("苹果", service.interpret("苹果", null).filters().keyword());
+			assertEquals("苹果汁", service.interpret("苹果汁", null).filters().keyword());
+			assertEquals(new AiProductSearchService.Filters("iPhone", 1L, null, null, false, null, null),
+					service.interpret("苹果手机", null).filters());
+			assertEquals(new AiProductSearchService.Filters("iPad Air", 1L, null, null, false, null, null),
+					service.interpret("iPad Air", null).filters());
+			assertEquals(new AiProductSearchService.Filters("菠萝", 9L, null, null, false, null, null),
+					service.interpret("菠萝", null).filters());
+			assertEquals(new AiProductSearchService.Filters("菠萝", 9L, null, null, false, null, null),
+					service.interpret("凤梨", null).filters());
+			assertEquals(new AiProductSearchService.Filters("番茄 薯片", 7L, null, null, false, null, null),
+					service.interpret("番茄味薯片", null).filters());
+			assertEquals(new AiProductSearchService.Filters("苹果平板保护壳", null, null, null, false, null, null),
+					service.interpret("苹果平板保护壳", null).filters());
+
+			var lowered = service.interpret("预算再降 500", tablet.filters());
+			assertEquals(new AiProductSearchService.Filters("iPad", 1L, null, new BigDecimal("2500"),
+					false, null, null), lowered.filters());
+			assertEquals(10, peer.requests.size());
+		}
+	}
+
+	@Test
+	void appleTabletAliasPreservesModelsAndSkipsComparisonExclusionAndAccessories() throws Exception {
+		var expectedBudget = new BigDecimal("5000");
+		try (var peer = new StructuredOutputPeer(
+				"{\"keyword\":\"苹果平板\",\"maxPrice\":5000}",
+				"{\"keyword\":\"苹果平板Pro 256G\"}",
+				"{\"keyword\":\"苹果\"}",
+				"{\"keyword\":\"iPad mini\"}",
+				"{\"keyword\":\"苹果平板\"}",
+				"{\"keyword\":\"华为手机\"}",
+				"{\"keyword\":\"保护套\"}",
+				"{\"keyword\":\"钢化膜\"}",
+				"{\"keyword\":\"苹果平板电脑\"}")) {
+			var service = service(peer.client(), CATEGORIES);
+
+			assertEquals(new AiProductSearchService.Filters("iPad Air", 1L, null, expectedBudget,
+					false, null, null), service.interpret("预算5000以内的苹果平板 Air", null).filters());
+			assertEquals(new AiProductSearchService.Filters("iPad Pro 256G", 1L, null, null,
+					false, null, null), service.interpret("苹果平板Pro 256G", null).filters());
+			assertEquals(new AiProductSearchService.Filters("iPad Air", 1L, null, null,
+					false, null, null), service.interpret("苹果平板 Air", null).filters());
+			assertEquals(new AiProductSearchService.Filters("iPad mini", 1L, null, null,
+					false, null, null), service.interpret("苹果平板 Air 的替代款 mini", null).filters());
+			assertEquals(new AiProductSearchService.Filters("苹果平板", null, null, null,
+					false, null, null), service.interpret("苹果平板和华为平板哪个好", null).filters());
+			assertEquals(new AiProductSearchService.Filters("华为手机", null, null, null,
+					false, null, null), service.interpret("不要苹果平板，换华为手机", null).filters());
+			assertEquals(new AiProductSearchService.Filters("保护套", null, null, null,
+					false, null, null), service.interpret("苹果平板的保护套", null).filters());
+			assertEquals(new AiProductSearchService.Filters("钢化膜", null, null, null,
+					false, null, null), service.interpret("苹果平板用的钢化膜", null).filters());
+			assertEquals(new AiProductSearchService.Filters("iPad", 1L, null, null,
+					false, null, null), service.interpret("苹果平板电脑", null).filters());
+			assertEquals(9, peer.requests.size());
+		}
+	}
+
+	@Test
+	void appleTabletAliasIsNotAppliedWhenDigitalCategoryIsAbsent() throws Exception {
+		var categories = Map.of(9L, "新鲜水果");
+		String prompt = AiProductSearchService.buildPrompt(categories);
+		assertFalse(prompt.contains("苹果平板"));
+		assertFalse(prompt.contains("iPad"));
+		assertFalse(prompt.contains("“想买苹果平板”"));
+		assertFalse(prompt.contains("\"categoryId\":1"));
+		assertFalse(prompt.contains("“想买个苹果手机”"));
+		try (var peer = new StructuredOutputPeer("{\"keyword\":\"苹果平板\"}")) {
+			var service = service(peer.client(), categories);
+			var result = service.interpret("苹果平板", null);
+			assertEquals("苹果平板", result.filters().keyword());
+			assertNull(result.filters().categoryId());
+		}
+	}
+
+	@Test
 	void synonymAndFollowUpExamplesAppearOnlyWhenTheirCategoriesExist() throws Exception {
 		String prompt = AiProductSearchService.buildPrompt(CATEGORIES);
 		assertTrue(prompt.contains("“凤梨”可写“菠萝”"));
