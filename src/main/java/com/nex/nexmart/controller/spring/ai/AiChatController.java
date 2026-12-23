@@ -17,7 +17,6 @@ import com.nex.nexmart.service.ai.AiChatService;
 import com.nex.nexmart.service.ai.AiCheckoutCouponService;
 import com.nex.nexmart.service.ai.AiHandoffService;
 import com.nex.nexmart.service.ai.AiHomeRecommendationService;
-import com.nex.nexmart.service.ai.AiPersonalProductSearchService;
 import com.nex.nexmart.service.ai.AiProductSearchService;
 import com.nex.nexmart.service.ai.AiReviewDraftService;
 import com.nex.nexmart.service.ai.AiReviewSummaryService;
@@ -62,7 +61,6 @@ public class AiChatController {
 	private final AiCheckoutCouponService aiCheckoutCouponService;
 	private final AiHandoffService aiHandoffService;
 	private final AiHomeRecommendationService aiHomeRecommendationService;
-	private final AiPersonalProductSearchService aiPersonalProductSearchService;
 	private final AiProductSearchService aiProductSearchService;
 	private final AiReviewDraftService aiReviewDraftService;
 	private final AiReviewSummaryService aiReviewSummaryService;
@@ -118,7 +116,8 @@ public class AiChatController {
 	public Result<AiProductSearchService.SearchPlan> productSearch(@Valid @RequestBody ProductSearchRequest request,
 	                                                            @AuthenticationPrincipal SecurityUserDetails userDetails) {
 		checkRateLimit("NexMart:ai:product-search:rate:" + userDetails.getUser().getId());
-		return Result.success(aiProductSearchService.interpret(request.question(), request.previous()));
+		return Result.success(aiProductSearchService.interpret(request.question(), request.previous(),
+				request.previousUnsupported()));
 	}
 
 	@GetMapping("/product-search/examples")
@@ -156,16 +155,6 @@ public class AiChatController {
 		Long userId = userDetails.getUser().getId();
 		checkRateLimit("NexMart:ai:home-recommendation:rate:" + userId);
 		return Result.success(aiHomeRecommendationService.explain(userId, productId, true));
-	}
-
-	@PostMapping("/personal-product-search")
-	@Operation(summary = "用自然语言查找当前用户浏览或收藏的商品")
-	public Result<AiPersonalProductSearchService.SearchResult> personalProductSearch(
-			@Valid @RequestBody PersonalProductSearchRequest request,
-			@AuthenticationPrincipal SecurityUserDetails userDetails) {
-		Long userId = userDetails.getUser().getId();
-		checkRateLimit("NexMart:ai:personal-product-search:rate:" + userId);
-		return Result.success(aiPersonalProductSearchService.search(userId, request.source(), request.question()));
 	}
 
 	@PostMapping("/review-summary/{productId}")
@@ -208,7 +197,8 @@ public class AiChatController {
 	                          @Positive Long orderId, @Positive Long refundId, @Positive Long sessionId) {}
 
 	public record ProductSearchRequest(@NotBlank @Size(max = 500) String question,
-	                                   AiProductSearchService.Filters previous) {}
+	                                   AiProductSearchService.Filters previous,
+	                                   @Size(max = 5) List<AiProductSearchService.UnsupportedHint> previousUnsupported) {}
 	public record SearchRecommendationRequest(@NotBlank @Size(max = 500) String question,
 	                                          @NotNull AiProductSearchService.Filters filters,
 	                                          @Positive int page, @Positive @Max(24) int pageSize,
@@ -221,8 +211,6 @@ public class AiChatController {
 			}
 		}
 	}
-	public record PersonalProductSearchRequest(@NotNull AiPersonalProductSearchService.Source source,
-	                                           @NotBlank @Size(max = 200) String question) {}
 	public record ReviewDraftRequest(@NotNull @Positive Long orderItemId, @NotNull @Positive Long productId,
 	                                 @NotNull @Min(1) @Max(5) @Digits(integer = 1, fraction = 0) BigDecimal rating) {}
 	public record SessionTitleRequest(@NotBlank @Size(max = AiChatPersistenceService.MAX_TITLE_LENGTH) String title) {}

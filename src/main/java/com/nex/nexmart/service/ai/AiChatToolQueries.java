@@ -10,6 +10,7 @@ import com.nex.nexmart.service.ai.rag.RagRetrievalService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.ToolCallback;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -31,6 +32,7 @@ final class AiChatToolQueries {
 	private final AiContextService context;
 	private final AiRefundContextService refunds;
 	private final AiRefundEligibilityService eligibility;
+	private final AiPersonalRecordService personalRecords;
 	private final AiKnowledgeService knowledge;
 	private final RagRetrievalService rag;
 	private final AiChatPersistenceService persistence;
@@ -51,7 +53,8 @@ final class AiChatToolQueries {
 	private volatile String priceQuote;
 
 	AiChatToolQueries(AiToolTurn turn, AiContextService context, AiRefundContextService refunds,
-	                  AiRefundEligibilityService eligibility, AiKnowledgeService knowledge, RagRetrievalService rag,
+	                  AiRefundEligibilityService eligibility, AiPersonalRecordService personalRecords,
+	                  AiKnowledgeService knowledge, RagRetrievalService rag,
 	                  AiChatPersistenceService persistence, Map<String, AiIntentHandler> handlers,
 	                  Long userId, Long sessionId, String question, Long productId, Long orderId, Long refundId,
 	                  boolean categoriesHandled) {
@@ -59,6 +62,7 @@ final class AiChatToolQueries {
 		this.context = context;
 		this.refunds = refunds;
 		this.eligibility = eligibility;
+		this.personalRecords = personalRecords;
 		this.knowledge = knowledge;
 		this.rag = rag;
 		this.persistence = persistence;
@@ -80,6 +84,7 @@ final class AiChatToolQueries {
 				"查在售商品、标价、当前活动价和库存。keyword 为搜索词，空值使用会话关联商品。券后价以结算预览为准。",
 				Keyword.class, args -> product(args.keyword()));
 		if (hasPriceQuestion()) return List.of(product);
+		String today = LocalDate.now(AiPersonalRecordService.SHOP_ZONE).toString();
 		var callbacks = List.of(
 				product,
 				simple("categories", "查询商品分类", "查商城公开商品分类。", "query_category"),
@@ -92,6 +97,12 @@ final class AiChatToolQueries {
 				turn.tool("refund_progress", "查询退款进度", "查本人已有退款申请。优先本轮退款编号、明确订单或会话关联。仅用于个人进度；如何查看进度或一般到账时间用 shop_rules。无法查询实际到账数量、日期。",
 						NoArgs.class, args -> refundProgress()),
 				simple("shopping_cart", "查询购物车", "查本人购物车商品、规格、数量和库存提示。", "query_cart"),
+				turn.tool("favorites", "查询我的收藏",
+						"查本人收藏的商品（按收藏时间从新到旧），返回商品、价格、库存和收藏时间。keyword 为商品名称关键词；fromDate、throughDate 为包含首尾的日期，格式 YYYY-MM-DD；三个参数均可省略，未指定时查全部收藏。今天是 " + today + "。",
+						PersonalRecords.class, args -> personalRecords.queryFavorites(userId, args.keyword(), args.fromDate(), args.throughDate())),
+				turn.tool("browse_history", "查询浏览记录",
+						"查本人商品浏览记录（按最后浏览时间从新到旧），返回商品、价格和最后浏览时间。keyword 为商品名称关键词；fromDate、throughDate 为包含首尾的日期，格式 YYYY-MM-DD；三个参数均可省略，未指定时查最近记录。今天是 " + today + "。",
+						PersonalRecords.class, args -> personalRecords.queryBrowseHistory(userId, args.keyword(), args.fromDate(), args.throughDate())),
 				turn.tool("owned_coupons", "查询我的优惠券", "查本人券包，expiresThisWeek=true 表示只查本周到期。",
 						Coupons.class, args -> {
 							var intent = new IntentResult();
@@ -247,5 +258,6 @@ final class AiChatToolQueries {
 	record Keyword(String keyword) {}
 	record Topic(String topic) {}
 	record Coupons(Boolean expiresThisWeek) {}
+	record PersonalRecords(String keyword, String fromDate, String throughDate) {}
 	record OrderStats(@JsonProperty(required = true) String mode, List<Integer> statuses) {}
 }

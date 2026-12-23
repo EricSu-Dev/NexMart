@@ -68,9 +68,188 @@ class CheckoutCouponAdviceServiceTest {
 		var recommendation = result.claimableOptions().getFirst();
 		assertEquals(4L, recommendation.couponId());
 		assertEquals(21L, recommendation.cartItemId());
-		assertMoney("180.00", recommendation.amounts().finalAmount());
-		assertMoney("36.00", recommendation.savingsFromCurrent());
-		assertMoney("18.00", recommendation.savingsFromBestOwned());
+		assertEquals(2, recommendation.productCoupons().size());
+		assertEquals(4L, recommendation.productCoupons().stream()
+				.filter(use -> Long.valueOf(21L).equals(use.cartItemId()))
+				.findFirst().orElseThrow().couponId());
+		assertEquals(2L, recommendation.productCoupons().stream()
+				.filter(use -> Long.valueOf(22L).equals(use.cartItemId()))
+				.findFirst().orElseThrow().couponId());
+		assertMoney("162.00", recommendation.amounts().finalAmount());
+		assertMoney("54.00", recommendation.savingsFromCurrent());
+		assertMoney("36.00", recommendation.savingsFromBestOwned());
+	}
+
+	@Test
+	void assignsOwnedProductCouponsGloballyAcrossItems() {
+		Product itemA = product(11L, 1L, "50");
+		Product itemB = product(12L, 1L, "50");
+		Coupon storewide = coupon(1L, 1, 3, "30");
+		Coupon itemAOnly = coupon(2L, 1, 3, "25");
+		itemAOnly.setScope(3);
+		itemAOnly.setScopeId(11L);
+		var snapshot = new CheckoutPricingService.Snapshot(
+				Map.of(21L, itemA, 22L, itemB),
+				Map.of(101L, storewide, 102L, itemAOnly),
+				new BigDecimal("100.00"), BigDecimal.ZERO);
+
+		var result = CheckoutCouponAdviceService.compareSnapshot(snapshot, null, Map.of(), List.of());
+
+		assertMoney("45.00", result.bestOwned().amounts().finalAmount());
+		assertEquals(2, result.bestOwned().productCoupons().size());
+		assertEquals(2L, result.bestOwned().productCoupons().stream()
+				.filter(use -> Long.valueOf(21L).equals(use.cartItemId()))
+				.findFirst().orElseThrow().couponId());
+		assertEquals(1L, result.bestOwned().productCoupons().stream()
+				.filter(use -> Long.valueOf(22L).equals(use.cartItemId()))
+				.findFirst().orElseThrow().couponId());
+	}
+
+	@Test
+	void recommendsAllClaimableCouponsThatUpgradeOwnedOrCoverUncoveredItems() {
+		var items = new java.util.LinkedHashMap<Long, Product>();
+		for (int i = 0; i < 5; i++) {
+			items.put(21L + i, product(11L + i, 1L, "100"));
+		}
+		var owned = new java.util.LinkedHashMap<Long, Coupon>();
+		owned.put(101L, coupon(1L, 1, 3, "10"));
+		owned.put(102L, coupon(2L, 1, 3, "10"));
+		var checkout = new CheckoutPricingService.Snapshot(items, owned, new BigDecimal("500.00"), BigDecimal.ZERO);
+		List<Coupon> claimables = List.of(coupon(3L, 1, 3, "20"), coupon(4L, 1, 3, "19"),
+				coupon(5L, 1, 3, "18"), coupon(6L, 1, 3, "17"));
+
+		var result = CheckoutCouponAdviceService.compareSnapshot(checkout, null, Map.of(), claimables);
+
+		assertMoney("480.00", result.bestOwned().amounts().finalAmount());
+		assertEquals(4, result.claimableOptions().size());
+		assertEquals(java.util.Set.of(3L, 4L, 5L, 6L), result.claimableOptions().stream()
+				.map(CheckoutCouponAdviceService.Option::couponId)
+				.collect(java.util.stream.Collectors.toSet()));
+		for (var option : result.claimableOptions()) {
+			assertMoney("416.00", option.amounts().finalAmount());
+			assertMoney("84.00", option.savingsFromCurrent());
+			assertMoney("64.00", option.savingsFromBestOwned());
+			assertEquals(5, option.productCoupons().size());
+		}
+	}
+
+	@Test
+	void marksUpgradeReplacementAndReassignsDisplacedOwnedCoupon() {
+		Product itemA = product(11L, 1L, "100");
+		Product itemB = product(12L, 1L, "100");
+		Product itemC = product(13L, 1L, "100");
+		var checkout = new CheckoutPricingService.Snapshot(
+				Map.of(21L, itemA, 22L, itemB, 23L, itemC),
+				Map.of(101L, coupon(1L, 1, 3, "5")),
+				new BigDecimal("300.00"), BigDecimal.ZERO);
+		Coupon ten = coupon(86L, 1, 3, "10");
+		Coupon five = coupon(32L, 1, 3, "5");
+
+		var result = CheckoutCouponAdviceService.compareSnapshot(checkout, null, Map.of(),
+				List.of(ten, five));
+
+		assertEquals(2, result.claimableOptions().size());
+		var upgrade = result.claimableOptions().stream()
+				.filter(option -> Long.valueOf(86L).equals(option.couponId()))
+				.findFirst().orElseThrow();
+		var added = result.claimableOptions().stream()
+				.filter(option -> Long.valueOf(32L).equals(option.couponId()))
+				.findFirst().orElseThrow();
+		assertEquals(1L, upgrade.upgradeFrom().couponId());
+		assertNull(added.upgradeFrom());
+		assertMoney("280.00", upgrade.amounts().finalAmount());
+		assertEquals(3, upgrade.productCoupons().size());
+	}
+
+	@Test
+	void recommendsOneClaimableCouponForEveryItemIncludingUncoveredItems() {
+		var items = new java.util.LinkedHashMap<Long, Product>();
+		for (int i = 0; i < 5; i++) {
+			items.put(21L + i, product(11L + i, 1L, "100"));
+		}
+		var owned = new java.util.LinkedHashMap<Long, Coupon>();
+		owned.put(101L, coupon(1L, 1, 3, "5"));
+		owned.put(102L, coupon(2L, 1, 3, "4.99"));
+		owned.put(103L, coupon(3L, 1, 3, "2"));
+		var checkout = new CheckoutPricingService.Snapshot(items, owned, new BigDecimal("500.00"), BigDecimal.ZERO);
+		List<Coupon> claimables = List.of(coupon(86L, 1, 3, "10"), coupon(32L, 1, 3, "5"),
+				coupon(33L, 1, 3, "4.99"), coupon(37L, 1, 3, "5"), coupon(39L, 1, 3, "3.99"));
+
+		var result = CheckoutCouponAdviceService.compareSnapshot(checkout, null, Map.of(), claimables);
+
+		assertEquals(5, result.claimableOptions().size());
+		assertEquals(java.util.Set.of(21L, 22L, 23L, 24L, 25L), result.claimableOptions().stream()
+				.map(CheckoutCouponAdviceService.Option::cartItemId)
+				.collect(java.util.stream.Collectors.toSet()));
+		for (var option : result.claimableOptions()) {
+			assertMoney("471.02", option.amounts().finalAmount());
+			assertEquals(5, option.productCoupons().size());
+			assertEquals(5, option.productCoupons().stream().filter(use -> use.userCouponId() == null).count());
+		}
+	}
+
+	@Test
+	void canRecommendAnotherCopyOfAnOwnedProductCouponWithinPerLimit() {
+		var items = new java.util.LinkedHashMap<Long, Product>();
+		for (int i = 0; i < 3; i++) {
+			items.put(21L + i, product(11L + i, 1L, "100"));
+		}
+		var owned = new java.util.LinkedHashMap<Long, Coupon>();
+		Coupon five = coupon(32L, 1, 3, "5");
+		owned.put(101L, five);
+		var checkout = new CheckoutPricingService.Snapshot(items, owned, new BigDecimal("300.00"), BigDecimal.ZERO);
+		Coupon fiveAgain = coupon(32L, 1, 3, "5");
+		Coupon fourNinetyNine = coupon(33L, 1, 3, "4.99");
+
+		var result = CheckoutCouponAdviceService.compareSnapshot(checkout, null, Map.of(), List.of(),
+				new CheckoutCouponClaimService.ClaimableOrderCoupons(List.of(), List.of()));
+
+		assertEquals(1, result.bestOwned().productCoupons().size());
+
+		var advice = CheckoutCouponAdviceService.compareSnapshot(checkout, null, Map.of(),
+				List.of(fiveAgain, fourNinetyNine));
+		assertEquals(2, advice.claimableOptions().size());
+		for (var option : advice.claimableOptions()) {
+			assertMoney("285.01", option.amounts().finalAmount());
+			assertEquals(3, option.productCoupons().size());
+			assertEquals(1, option.productCoupons().stream().filter(use -> use.userCouponId() != null).count());
+			assertEquals(2, option.productCoupons().stream().filter(use -> use.userCouponId() == null).count());
+		}
+	}
+
+	@Test
+	void multiItemRecommendsAllCheapestSeckillAndPointsOrderCoupons() {
+		var checkout = new CheckoutPricingService.Snapshot(
+				Map.of(21L, product(11L, 1L, "100"), 22L, product(12L, 2L, "100")),
+				Map.of(101L, coupon(1L, 1, 3, "20"), 102L, coupon(2L, 1, 3, "10")),
+				new BigDecimal("200.00"), BigDecimal.ZERO);
+		Coupon seckillOne = coupon(41L, 2, 3, "30");
+		Coupon seckillTwo = coupon(42L, 2, 3, "30");
+		Coupon pointsOne = coupon(51L, 2, 3, "30");
+		Coupon pointsTwo = coupon(52L, 2, 3, "30");
+		var claimableOrderCoupons = new CheckoutCouponClaimService.ClaimableOrderCoupons(
+				List.of(new CheckoutCouponClaimService.SeckillCoupon(seckillOne, 701L, "秒杀一", 801L),
+						new CheckoutCouponClaimService.SeckillCoupon(seckillTwo, 702L, "秒杀二", 802L)),
+				List.of(new CheckoutCouponClaimService.PointsCoupon(pointsOne, 901L, 300),
+						new CheckoutCouponClaimService.PointsCoupon(pointsTwo, 902L, 300)));
+
+		var result = CheckoutCouponAdviceService.compareSnapshot(checkout, null, Map.of(), List.of(),
+				claimableOrderCoupons);
+
+		assertMoney("170.00", result.bestOwned().amounts().finalAmount());
+		assertEquals(2, result.bestOwned().productCoupons().size());
+		assertEquals(2, result.seckillOptions().size());
+		assertEquals(2, result.pointsOptions().size());
+		for (var option : result.seckillOptions()) {
+			assertMoney("140.00", option.amounts().finalAmount());
+			assertMoney("60.00", option.savingsFromCurrent());
+			assertMoney("30.00", option.savingsFromBestOwned());
+			assertEquals(2, option.productCoupons().size());
+		}
+		for (var option : result.pointsOptions()) {
+			assertMoney("140.00", option.amounts().finalAmount());
+			assertEquals(2, option.productCoupons().size());
+		}
 	}
 
 	@Test

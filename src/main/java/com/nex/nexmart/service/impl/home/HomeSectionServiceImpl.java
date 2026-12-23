@@ -230,6 +230,8 @@ public class HomeSectionServiceImpl extends ServiceImpl<HomeSectionMapper, HomeS
 		for (var item : selected) {
 			ProductVO product = byId.get(item.id());
 			if (product != null) {
+				product.setAvgRating(item.avgRating());
+				product.setReviewCount(item.reviewCount());
 				products.add(product);
 				bases.put(item.id(), item.basis());
 			}

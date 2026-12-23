@@ -34,7 +34,12 @@ public interface HomeSectionService extends IService<HomeSection> {
 		}
 	}
 
-	record RecommendationBasis(RecommendationSource source, List<PreferenceSignal> signals) {}
+	record RecommendationBasis(RecommendationSource source, List<PreferenceSignal> signals, boolean recentlyPurchased,
+	                           int purchaseCount, int favoriteCount, int browseCount) {
+		public RecommendationBasis(RecommendationSource source, List<PreferenceSignal> signals) {
+			this(source, signals, false, 0, 0, 0);
+		}
+	}
 
 	enum PreferenceSignal {
 		PURCHASE, FAVORITE, BROWSE

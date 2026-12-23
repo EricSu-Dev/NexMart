@@ -158,6 +158,26 @@ public class CheckoutPricingService {
 			BigDecimal lineAmount = lineAmounts.get(cartItemId);
 			return discount == null || lineAmount == null ? null : discount.max(BigDecimal.ZERO).min(lineAmount);
 		}
+
+		BigDecimal afterProductDiscounts(Map<Long, BigDecimal> discounts) {
+			BigDecimal productDiscount = discounts.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+			return originalAmount.subtract(promotionDiscount).subtract(productDiscount).max(BigDecimal.ZERO);
+		}
+
+		BigDecimal simulatedOrderDiscount(Coupon coupon, BigDecimal afterProducts) {
+			if (coupon == null || !Integer.valueOf(2).equals(coupon.getCouponType())
+					|| promotionDiscount.signum() > 0) return BigDecimal.ZERO;
+			BigDecimal discount = null;
+			if (Integer.valueOf(2).equals(coupon.getDiscountType())) {
+				discount = percentageDiscount(afterProducts, coupon);
+			}
+			if (Integer.valueOf(3).equals(coupon.getDiscountType())) {
+				discount = coupon.getDiscountAmount();
+			}
+			if (discount == null) return BigDecimal.ZERO;
+			return discount.max(BigDecimal.ZERO).min(afterProducts.max(BigDecimal.ZERO));
+		}
+
 		OrderPreviewVO preview(Long orderCouponId, Map<Long, Long> selectedProducts) {
 			Map<Long, BigDecimal> discounts = new LinkedHashMap<>();
 			Set<Long> appliedCouponIds = new HashSet<>();

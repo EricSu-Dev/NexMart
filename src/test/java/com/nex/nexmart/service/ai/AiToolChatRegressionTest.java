@@ -3,6 +3,7 @@ package com.nex.nexmart.service.ai;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nex.nexmart.common.IntentResult;
+import com.nex.nexmart.common.PageResult;
 import com.nex.nexmart.common.constant.UserRoleConstants;
 import com.nex.nexmart.controller.spring.ai.AiChatController;
 import com.nex.nexmart.controller.user.product.CategoryController;
@@ -13,6 +14,10 @@ import com.nex.nexmart.model.entity.ai.AiMessage;
 import com.nex.nexmart.model.entity.ai.AiKnowledge;
 import com.nex.nexmart.model.entity.ai.AiSession;
 import com.nex.nexmart.model.entity.order.Order;
+import com.nex.nexmart.model.vo.product.BrowseHistoryVO;
+import com.nex.nexmart.model.vo.product.FavoriteProductVO;
+import com.nex.nexmart.service.intf.product.ProductBrowseHistoryService;
+import com.nex.nexmart.service.intf.product.ProductFavoriteService;
 import com.nex.nexmart.security.SecurityUserDetails;
 import com.nex.nexmart.service.ai.intent.AiIntentHandler;
 import com.nex.nexmart.service.ai.intent.CategoryIntentHandler;
@@ -458,7 +463,9 @@ class AiToolChatRegressionTest {
 			assertTrue(fixture.lastFacts().contains("暂时失败"));
 			assertEquals(2, fixture.requests.size());
 			var definitions = fixture.requests.getFirst().path("tools");
-			assertEquals(14, definitions.size());
+			assertEquals(16, definitions.size());
+			assertTrue(definitions.toString().contains("\"name\":\"favorites\""), definitions.toString());
+			assertTrue(definitions.toString().contains("\"name\":\"browse_history\""), definitions.toString());
 			assertFalse(definitions.toString().contains("userId"));
 			assertFalse(fixture.requests.getFirst().path("messages").toString().contains("tool_status"));
 			assertFalse(optedIn.contains("此失败内容"));
@@ -470,6 +477,40 @@ class AiToolChatRegressionTest {
 			assertEquals(2, fixture.writes.size());
 			assertTrue(fixture.writes.getLast().startsWith("8/32/"));
 			assertFalse(fixture.requests.getLast().path("messages").toString().contains("历史来自会话31"));
+		}
+	}
+
+	@Test
+	void personalRecordToolsQueryOnlyTheCurrentAccountWithKeywordAndDateRange() throws Exception {
+		try (var f = new Fixture(List.of(
+				tool("favorites", "{\"keyword\":\"耳机\"}"),
+				tool("browse_history", "{\"fromDate\":\"2026-12-23\",\"throughDate\":\"2026-12-23\"}")), false, false, false)) {
+			var favorite = new FavoriteProductVO();
+			favorite.setProductId(11L);
+			favorite.setName("降噪耳机");
+			favorite.setPrice(new java.math.BigDecimal("299.00"));
+			favorite.setDiscountedPrice(new java.math.BigDecimal("259.50"));
+			favorite.setStock(8);
+			favorite.setCreatedAt(java.time.LocalDateTime.of(2026, 12, 22, 9, 5));
+			f.favoriteRecords = List.of(favorite);
+			f.favoriteTotal = 3;
+			var viewed = new BrowseHistoryVO();
+			viewed.setProductId(12L);
+			viewed.setName("蓝牙耳机");
+			viewed.setPrice(new java.math.BigDecimal("199.00"));
+			viewed.setViewedAt(java.time.LocalDateTime.of(2026, 12, 23, 21, 30));
+			f.browseHistoryRecords = List.of(viewed);
+			f.browseHistoryTotal = 1;
+
+			f.ask(7L, 31L, "我的收藏里有哪些耳机？昨天看过什么？", null);
+
+			assertEquals(List.of("favorites:7:耳机:null:null", "history:7:null:2026-12-23T00:00:2026-12-24T00:00"),
+					f.lookups);
+			String facts = f.lastFacts();
+			assertTrue(facts.contains("符合条件的收藏商品共 3 件，以下列出最近收藏的 1 件："), facts);
+			assertTrue(facts.contains("- 降噪耳机，标价 299 元，当前活动价 259.5 元，库存 8 件，收藏于 2026-12-22 09:05"), facts);
+			assertTrue(facts.contains("其余收藏可在「我的收藏」页面查看。"), facts);
+			assertTrue(facts.contains("蓝牙耳机，标价 199 元，最后浏览于 2026-12-23 21:30"), facts);
 		}
 	}
 
@@ -1095,6 +1136,10 @@ class AiToolChatRegressionTest {
 		volatile boolean addressUnavailable;
 		volatile boolean cartUnavailable;
 		volatile String productQuote = "示例耳机，标价 111.88 元，当前活动价 100.69 元。\n券后价以本人可用优惠券及结算预览为准。";
+		volatile List<FavoriteProductVO> favoriteRecords = List.of();
+		volatile long favoriteTotal;
+		volatile List<BrowseHistoryVO> browseHistoryRecords = List.of();
+		volatile long browseHistoryTotal;
 		volatile List<String> categoryNames = List.of("替身分类甲", "替身分类乙");
 		final CategoryServiceImpl categories = new CategoryServiceImpl(null, redis()) {
 			@Override public List<Category> selectList(Integer role) {
@@ -1266,6 +1311,18 @@ class AiToolChatRegressionTest {
 					return "本人订单可申请售后";
 				}
 			};
+			var favoriteService = (ProductFavoriteService) Proxy.newProxyInstance(ProductFavoriteService.class.getClassLoader(),
+					new Class<?>[]{ProductFavoriteService.class}, (proxy, method, args) -> {
+						assertEquals("getFavoritePage", method.getName());
+						lookups.add("favorites:" + args[0] + ":" + args[3] + ":" + args[5] + ":" + args[6]);
+						return PageResult.of(favoriteRecords, favoriteTotal, 1, 12);
+					});
+			var historyService = (ProductBrowseHistoryService) Proxy.newProxyInstance(ProductBrowseHistoryService.class.getClassLoader(),
+					new Class<?>[]{ProductBrowseHistoryService.class}, (proxy, method, args) -> {
+						assertEquals("getHistoryPage", method.getName());
+						lookups.add("history:" + args[0] + ":" + args[3] + ":" + args[5] + ":" + args[6]);
+						return PageResult.of(browseHistoryRecords, browseHistoryTotal, 1, 12);
+					});
 			var rag = new RagRetrievalService(null, null) {
 				@Override public RagSearchResult searchForAnswer(String query, int topK) {
 					lookups.add("rules:" + query);
@@ -1296,6 +1353,9 @@ class AiToolChatRegressionTest {
 			var field = AiChatService.class.getDeclaredField("refundEligibilityService");
 			field.setAccessible(true);
 			field.set(service, eligibility);
+			var recordsField = AiChatService.class.getDeclaredField("aiPersonalRecordService");
+			recordsField.setAccessible(true);
+			recordsField.set(service, new AiPersonalRecordService(favoriteService, historyService));
 		}
 
 
@@ -1359,7 +1419,7 @@ class AiToolChatRegressionTest {
 						return List.copyOf(history);
 					});
 			web.registerBean(AiChatController.class, () -> new AiChatController(service, null, null, null, null, null, null,
-					null, null, null, messages, persistence, redis(), JSON));
+					null, null, messages, persistence, redis(), JSON));
 			web.refresh();
 			return web;
 		}

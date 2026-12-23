@@ -20,10 +20,19 @@ import com.nex.nexmart.service.intf.product.ProductService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class DashboardStatsServiceImpl implements DashboardStatsService {
+
+	private static final ZoneId DASHBOARD_ZONE = ZoneId.of("Asia/Shanghai");
+	private static final int MAX_TREND_DAYS = 3660;
 
 	@Autowired
 	private ProductService productService;
@@ -56,12 +65,56 @@ public class DashboardStatsServiceImpl implements DashboardStatsService {
 		return vo;
 	}
 
+	@Override
 	public List<DailyOrderStatsVO> getDailyOrderStats(int days) {
-		return orderMapper.getDailyOrderStats(days);
+		int span = normalizeDays(days);
+		Map<String, DailyOrderStatsVO> byDate = new LinkedHashMap<>();
+		for (DailyOrderStatsVO row : orderMapper.getDailyOrderStats(span)) {
+			if (row != null && row.getDate() != null) byDate.put(row.getDate(), row);
+		}
+		LocalDate today = LocalDate.now(DASHBOARD_ZONE);
+		List<DailyOrderStatsVO> result = new ArrayList<>(span);
+		for (int offset = span - 1; offset >= 0; offset--) {
+			String date = today.minusDays(offset).toString();
+			DailyOrderStatsVO row = byDate.get(date);
+			if (row == null) {
+				row = new DailyOrderStatsVO();
+				row.setDate(date);
+				row.setOrderCount(0L);
+			} else if (row.getOrderCount() == null) {
+				row.setOrderCount(0L);
+			}
+			result.add(row);
+		}
+		return result;
 	}
 
+	@Override
 	public List<DailyRevenueStatsVO> getDailyRevenueStats(int days) {
-		return orderMapper.getDailyRevenueStats(days);
+		int span = normalizeDays(days);
+		Map<String, DailyRevenueStatsVO> byDate = new LinkedHashMap<>();
+		for (DailyRevenueStatsVO row : orderMapper.getDailyRevenueStats(span)) {
+			if (row != null && row.getDate() != null) byDate.put(row.getDate(), row);
+		}
+		LocalDate today = LocalDate.now(DASHBOARD_ZONE);
+		List<DailyRevenueStatsVO> result = new ArrayList<>(span);
+		for (int offset = span - 1; offset >= 0; offset--) {
+			String date = today.minusDays(offset).toString();
+			DailyRevenueStatsVO row = byDate.get(date);
+			if (row == null) {
+				row = new DailyRevenueStatsVO();
+				row.setDate(date);
+				row.setRevenue(BigDecimal.ZERO);
+			} else if (row.getRevenue() == null) {
+				row.setRevenue(BigDecimal.ZERO);
+			}
+			result.add(row);
+		}
+		return result;
+	}
+
+	private static int normalizeDays(int days) {
+		return Math.max(1, Math.min(days, MAX_TREND_DAYS));
 	}
 
 	@Override

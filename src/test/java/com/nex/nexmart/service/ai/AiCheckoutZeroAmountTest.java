@@ -40,7 +40,7 @@ class AiCheckoutZeroAmountTest {
 	}
 
 	private AiCheckoutCouponService service(Comparison comparison, AtomicInteger calls) {
-		var advice = new CheckoutCouponAdviceService(null, null) {
+		var advice = new CheckoutCouponAdviceService(null, null, null) {
 			@Override public Comparison compare(Long userId, OrderPreviewDTO request) { return comparison; }
 		};
 		var client = ChatClient.create(prompt -> {

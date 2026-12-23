@@ -145,9 +145,9 @@ class HomeSectionAccessTest {
 		}
 
 		@Bean AiChatController aiChatController(HomeSectionService service, ObjectMapper json) {
-			var reasons = new AiHomeRecommendationService(service, null, json);
+			var reasons = new AiHomeRecommendationService(service, null, json, new com.nex.nexmart.service.impl.home.CategoryRepurchasePolicy(), null);
 			return new AiChatController(null, null, null, null, null, reasons, null, null,
-					null, null, null, null, null, json);
+					null, null, null, null, json);
 		}
 	}
 

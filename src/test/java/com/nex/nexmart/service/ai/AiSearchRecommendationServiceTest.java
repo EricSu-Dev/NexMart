@@ -90,6 +90,19 @@ class AiSearchRecommendationServiceTest {
 		}
 	}
 
+	@Test
+	void promptForbidsClaimingUnsatisfiedRequirementsWereApplied() {
+		java.util.concurrent.atomic.AtomicReference<String> system = new java.util.concurrent.atomic.AtomicReference<>();
+		ChatClient model = ChatClient.create(prompt -> {
+			system.set(prompt.getSystemMessage().getText());
+			return reply("{\"picks\":[]}");
+		});
+		service(List.of(product(10L, "甲耳机", 1), product(20L, "乙耳机", 1)), model)
+				.recommend(FILTERS, 2, 12, List.of(10L, 20L), "黑色耳机");
+		assertTrue(system.get().contains("不能视为已满足"));
+		assertTrue(system.get().contains("也不要声称已按这些要求筛选"));
+	}
+
 	private AiSearchRecommendationService service(List<ProductVO> products, ChatClient model) {
 		var catalog = (ProductService) Proxy.newProxyInstance(ProductService.class.getClassLoader(),
 				new Class<?>[]{ProductService.class}, (proxy, method, args) -> {

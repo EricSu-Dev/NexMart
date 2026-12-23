@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "canonical": "iPad",
+      "aliases": ["苹果平板电脑", "苹果平板"],
+      "categoryName": "数码电子",
+      "example": "想买苹果平板"
+    },
+    {
+      "canonical": "iPhone",
+      "aliases": ["苹果手机"],
+      "categoryName": "数码电子",
+      "example": "想买个苹果手机"
+    },
+    {
+      "canonical": "菠萝",
+      "aliases": ["凤梨"],
+      "categoryName": "新鲜水果",
+      "example": "想吃凤梨"
+    }
+  ]
+}

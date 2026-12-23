@@ -277,6 +277,26 @@ class PromotionPriceSearchTest {
 	}
 
 	@Test
+	void defaultCategorySortUsesSalesDescendingInsteadOfListingTime() throws Exception {
+		try (var catalog = new Catalog()) {
+			catalog.product(1, 10, "旧款高销量", "99", 5, 1);
+			catalog.product(2, 10, "新品低销量", "99", 5, 1);
+			catalog.product(3, 10, "新品中销量", "99", 5, 1);
+			catalog.execute("UPDATE product SET sales=40, created_at=TIMESTAMP '2026-01-01 00:00:00' WHERE id=1");
+			catalog.execute("UPDATE product SET sales=5, created_at=TIMESTAMP '2026-03-01 00:00:00' WHERE id=2");
+			catalog.execute("UPDATE product SET sales=20, created_at=TIMESTAMP '2026-02-01 00:00:00' WHERE id=3");
+			var regular = catalog.products.pageProducts(1, 10, null, 10L, null, null, null,
+					null, null, UserRoleConstants.ROLE_USER, false);
+			assertEquals(List.of(1L, 3L, 2L), ids(regular.getRecords()));
+			var promotion = catalog.page(1, 10, null, 10L, null, null, null, "asc", false);
+			assertEquals(List.of(1L, 3L, 2L), ids(promotion.getRecords()));
+			var explicitTime = catalog.products.pageProducts(1, 10, null, 10L, null, null, null,
+					"time", "desc", UserRoleConstants.ROLE_USER, false);
+			assertEquals(List.of(2L, 3L, 1L), ids(explicitTime.getRecords()));
+		}
+	}
+
+	@Test
 	void ordinaryPaginationKeepsStableTiesForBothRolesAndRetainsFiltering() throws Exception {
 		try (var catalog = new Catalog()) {
 			for (long id = 1; id <= 54; id++) {
@@ -303,16 +323,19 @@ class PromotionPriceSearchTest {
 
 	private void verifyOrdinaryPages(Catalog catalog, int role, String sort, String direction, Long category) {
 		long total = category != null ? 48 : role == 0 ? 53 : 54;
-		int groupDivisor = switch (sort == null ? "" : sort) {
+		String requestedSort = sort == null ? "" : sort;
+		boolean userDefault = role == 0 && !List.of("price", "sales", "time", "created_at").contains(requestedSort);
+		int groupDivisor = switch (requestedSort) {
 			case "price" -> 3;
 			case "sales" -> 4;
-			case "stock" -> role == 0 ? 7 : 5;
-			case "id" -> role == 0 ? 7 : 1;
-			default -> role == 0 ? 7 : 6;
+			case "time", "created_at" -> 6;
+			case "stock" -> role == 0 ? 4 : 5;
+			case "id" -> role == 0 ? 4 : 1;
+			default -> role == 0 ? 4 : 6;
 		};
 		var expectedOrder = java.util.Comparator.<Long>comparingInt(id -> id % groupDivisor == 0 ? 1 : 0)
 				.thenComparingLong(Long::longValue);
-		if (!"asc".equalsIgnoreCase(direction)) expectedOrder = expectedOrder.reversed();
+		if (userDefault || !"asc".equalsIgnoreCase(direction)) expectedOrder = expectedOrder.reversed();
 		var expected = java.util.stream.LongStream.rangeClosed(1, total).boxed().sorted(expectedOrder).toList();
 		var actual = new java.util.ArrayList<Long>();
 		String context = "role=" + role + " sort=" + sort + " direction=" + direction + " category=" + category;

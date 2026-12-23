@@ -55,6 +55,8 @@ public class AiChatService {
 	private Map<String, AiIntentHandler> intentHandlerMap = Map.of();
 	@Autowired
 	private AiRefundEligibilityService refundEligibilityService;
+	@Autowired
+	private AiPersonalRecordService aiPersonalRecordService;
 	@Autowired(required = false)
 	private AiObservability observability = AiObservability.logging();
 
@@ -128,6 +130,8 @@ public class AiChatService {
 			- “退款多久到账，这单还能退吗”同时查 shop_rules 和 refund_eligibility。购物车和券同问分别查询。不要用一个工具替代另一个。
 			- 实际未到账笔数不可统计，不能用订单数或申请数代替。一般时长需要规则证据，个人到账日期不可编造。
 			- 积分兑换使用 points_redemption，其结果包含余额，无需重复查 points_balance。
+			- 列出本人收藏的商品用 favorites，查本人浏览过哪些商品用 browse_history；不能用 product 的商城搜索结果代替个人收藏或浏览记录。只需说明入口或查看方法时用 shop_rules。
+			- favorites 和 browse_history 支持按关键词及日期筛选；用户说昨天、上周等相对时间时，按工具说明给出的今天换算 fromDate 和 throughDate。
 			""";
 
 	public record ToolStatus(String callId, String label, String status) {}
@@ -264,7 +268,7 @@ public class AiChatService {
 				: REFERENCED_QUESTION.createMessage(Map.of("question", message, "context", facts.toString().stripTrailing())));
 
 		var queries = new AiChatToolQueries(turn, aiContextService, aiRefundContextService, refundEligibilityService,
-				aiKnowledgeService, ragRetrievalService, persistenceService, intentHandlerMap,
+				aiPersonalRecordService, aiKnowledgeService, ragRetrievalService, persistenceService, intentHandlerMap,
 				userId, sessionId, message, productId, orderId, refundId, categoriesHandled);
 		Flux<String> response = requireModelText(AiStreamSanitizer.clean(chatClient.prompt().messages(messages)
 				.options(OpenAiChatOptions.builder().internalToolExecutionEnabled(false).build())

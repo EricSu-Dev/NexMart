@@ -12,6 +12,7 @@ import com.nex.nexmart.mapper.base.HomeSectionMapper;
 import com.nex.nexmart.mapper.base.OrderItemMapper;
 import com.nex.nexmart.mapper.base.ProductMapper;
 import com.nex.nexmart.mapper.base.PromotionMapper;
+import com.nex.nexmart.mapper.base.ReviewMapper;
 import com.nex.nexmart.controller.user.home.UserHomeSectionController;
 import com.nex.nexmart.exception.BusinessException;
 import com.nex.nexmart.model.vo.product.ProductVO;
@@ -54,7 +55,7 @@ class HomeSectionRecommendationTest {
 			assertEquals(PERSONALIZED, basis.get(3L).source());
 			assertEquals(List.of(FAVORITE), basis.get(3L).signals());
 			assertEquals(POPULAR, basis.get(5L).source());
-			var reasons = new AiHomeRecommendationService(shop.home, null, new ObjectMapper());
+			var reasons = new AiHomeRecommendationService(shop.home, null, new ObjectMapper(), new CategoryRepurchasePolicy(), null);
 			assertTrue(reasons.explain(7L, 3L, false).facts().getFirst().contains("当前收藏"));
 			assertTrue(reasons.explain(7L, 5L, false).facts().getFirst().contains("热门推荐"));
 			assertThrows(BusinessException.class, () -> reasons.explain(7L, 4L, false));
@@ -136,7 +137,7 @@ class HomeSectionRecommendationTest {
 			var mixed = shop.home.getRecommendations(7L).basisByProductId().get(2L);
 			assertEquals(List.of(PURCHASE, FAVORITE), mixed.signals());
 			assertEquals(PERSONALIZED, mixed.source());
-			var reason = new AiHomeRecommendationService(shop.home, null, new ObjectMapper()).explain(7L, 2L, false);
+			var reason = new AiHomeRecommendationService(shop.home, null, new ObjectMapper(), new CategoryRepurchasePolicy(), null).explain(7L, 2L, false);
 			assertTrue(reason.facts().get(0).contains("近期已完成购买"));
 			assertTrue(reason.facts().get(1).contains("当前收藏"));
 		}
@@ -254,6 +255,71 @@ class HomeSectionRecommendationTest {
 	}
 
 	@Test
+	void highRepurchaseCategoryKeepsPurchasedProductWhileDurableCategoryFades() throws Exception {
+		try (var shop = new Shop()) {
+			shop.category(40, "食品零食");
+			shop.category(50, "数码电子");
+			shop.category(60, "图书文具");
+			shop.product(1, 40, 0, 1, 1);
+			shop.product(2, 40, 0, 1, 1);
+			shop.product(3, 50, 100, 1, 1);
+			shop.product(4, 50, 0, 1, 1);
+			shop.product(5, 60, 0, 1, 1);
+			shop.execute("INSERT INTO `order` VALUES (1,7,4,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
+			shop.execute("INSERT INTO order_item VALUES (1,1,1),(2,1,3)");
+
+			var result = shop.home.getHome(7L);
+			// 零食买完后同款仍在推荐里，数码买完后该分类不再作为偏好来源把推荐位占满
+			assertEquals(List.of(2L, 1L), ids(result.getRecommendations()));
+			assertEquals(PURCHASE_HISTORY, shop.home.getRecommendations(7L).basisByProductId().get(1L).source());
+			var reason = new AiHomeRecommendationService(shop.home, null, new ObjectMapper(), new CategoryRepurchasePolicy(), null)
+					.explain(7L, 1L, false);
+			assertTrue(reason.facts().stream().anyMatch(fact -> fact.contains("高复购分类")));
+			assertTrue(reason.facts().stream().anyMatch(fact -> fact.contains("近 90 天内已购买过这款商品")));
+			assertTrue(reason.facts().stream().noneMatch(fact -> fact.contains("有货")));
+		}
+	}
+
+	@Test
+	void ratingSmoothingRewardsHighRatingsAndPenalizesLowRatings() throws Exception {
+		try (var shop = new Shop()) {
+			shop.product(1, 10, 0, 1, 1);
+			shop.product(2, 10, 0, 1, 1);
+			shop.product(3, 10, 0, 1, 1);
+			shop.execute("INSERT INTO product_favorite VALUES (1,7,1,CURRENT_TIMESTAMP)");
+			shop.execute("UPDATE home_section SET auto_limit=3 WHERE section_type=3");
+			for (int i = 1; i <= 10; i++) shop.review(i, 2, 5);
+			for (int i = 11; i <= 13; i++) shop.review(i, 3, 1);
+
+			// 10 条 5 星平滑后约 4.67 分（+7.78）；3 条 1 星平滑后约 2.88 分（-4.17）；无评价 0 分
+			assertEquals(List.of(2L, 1L, 3L), ids(shop.home.getRecommendations(7L).items()));
+			var reason = new AiHomeRecommendationService(shop.home, null, new ObjectMapper(), new CategoryRepurchasePolicy(), null)
+					.explain(7L, 2L, false);
+			assertTrue(reason.facts().stream().anyMatch(fact -> fact.contains("站内评分 5.0 分（共 10 条评价）")));
+		}
+	}
+
+	@Test
+	void categoryBehaviorCountsAppearOnlyWhenMoreThanOne() throws Exception {
+		try (var shop = new Shop()) {
+			shop.product(1, 10, 0, 1, 1);
+			shop.product(2, 10, 0, 1, 1);
+			shop.product(3, 10, 0, 1, 1);
+			shop.execute("UPDATE home_section SET auto_limit=3 WHERE section_type=3");
+			shop.execute("INSERT INTO product_favorite VALUES (1,7,1,CURRENT_TIMESTAMP),(2,7,2,CURRENT_TIMESTAMP)");
+			shop.execute("INSERT INTO product_browse_history VALUES (1,7,3,CURRENT_TIMESTAMP)");
+
+			var reason = new AiHomeRecommendationService(shop.home, null, new ObjectMapper(), new CategoryRepurchasePolicy(), null)
+					.explain(7L, 1L, false);
+
+			assertTrue(reason.facts().contains("这款商品与当前收藏的商品同属「耳机」分类。"));
+			assertTrue(reason.facts().contains("你当前收藏了 2 件「耳机」分类的商品。"));
+			// 浏览同类只有 1 件，不额外输出数量说明
+			assertTrue(reason.facts().stream().noneMatch(fact -> fact.contains("最近 30 天你浏览过")));
+		}
+	}
+
+	@Test
 	void automaticMerchandisingUsesCreatedAtAndRequiresStock() throws Exception {
 		try (var shop = new Shop()) {
 			shop.product(1, 10, 100, 1, 1);
@@ -278,6 +344,7 @@ class HomeSectionRecommendationTest {
 	private static final class Shop implements AutoCloseable {
 		final SqlSession session;
 		final HomeSectionServiceImpl home;
+		final Map<Long, String> categoryNames = new java.util.HashMap<>(Map.of(10L, "耳机", 20L, "键盘", 30L, "手机"));
 
 		Shop() throws Exception {
 			var source = new UnpooledDataSource("org.h2.Driver",
@@ -292,6 +359,7 @@ class HomeSectionRecommendationTest {
 			config.addMapper(ProductBrowseHistoryMapper.class);
 			config.addMapper(OrderItemMapper.class);
 			config.addMapper(HomeRecommendationFeedbackMapper.class);
+			config.addMapper(ReviewMapper.class);
 			session = new MybatisSqlSessionFactoryBuilder().build(config).openSession();
 			execute("CREATE TABLE home_section(id BIGINT PRIMARY KEY, section_type INT, auto_mode INT, auto_limit INT, status INT, created_at TIMESTAMP, updated_at TIMESTAMP)");
 			execute("INSERT INTO home_section VALUES (3,3,1,2,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
@@ -317,10 +385,14 @@ class HomeSectionRecommendationTest {
 					CREATE TABLE home_recommendation_feedback(product_id BIGINT, user_id BIGINT, reason VARCHAR(32),
 					updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(product_id,user_id))
 					""");
+			execute("CREATE TABLE review(id BIGINT PRIMARY KEY, product_id BIGINT, rating INT)");
 			var categories = (CategoryService) Proxy.newProxyInstance(CategoryService.class.getClassLoader(),
 					new Class<?>[]{CategoryService.class}, (proxy, method, args) -> {
 						assertEquals("getCategoryNameMap", method.getName());
-						return Map.of(10L, "耳机", 20L, "键盘", 30L, "手机");
+						List<Long> ids = mapList(args[0]);
+						Map<Long, String> result = new java.util.HashMap<>();
+						for (Long id : ids) if (categoryNames.containsKey(id)) result.put(id, categoryNames.get(id));
+						return result;
 					});
 			var promotions = mapper(new PromotionServiceImpl(null, null, null), PromotionMapper.class);
 			var products = mapper(new ProductServiceImpl(categories, null, promotions, null, null, null), ProductMapper.class);
@@ -328,7 +400,8 @@ class HomeSectionRecommendationTest {
 			var feedback = session.getMapper(HomeRecommendationFeedbackMapper.class);
 			var ranking = new HomeRecommendationService(products, session.getMapper(ProductMapper.class),
 					session.getMapper(OrderItemMapper.class), session.getMapper(ProductFavoriteMapper.class),
-					session.getMapper(ProductBrowseHistoryMapper.class), feedback, promotions);
+					session.getMapper(ProductBrowseHistoryMapper.class), feedback, promotions,
+					categories, session.getMapper(ReviewMapper.class), new CategoryRepurchasePolicy());
 			home = mapper(new HomeSectionServiceImpl(items, products, categories, null, promotions, ranking, feedback),
 					HomeSectionMapper.class);
 		}
@@ -352,6 +425,19 @@ class HomeSectionRecommendationTest {
 
 		void item(long id, int type, long productId, int sort) throws SQLException {
 			execute("INSERT INTO home_section_item VALUES (?,?,?,?)", id, type, productId, sort);
+		}
+
+		void category(long id, String name) {
+			categoryNames.put(id, name);
+		}
+
+		void review(long id, long productId, int rating) throws SQLException {
+			execute("INSERT INTO review VALUES (?,?,?)", id, productId, rating);
+		}
+
+		@SuppressWarnings("unchecked")
+		private static List<Long> mapList(Object value) {
+			return (List<Long>) value;
 		}
 
 		void execute(String sql, Object... arguments) throws SQLException {

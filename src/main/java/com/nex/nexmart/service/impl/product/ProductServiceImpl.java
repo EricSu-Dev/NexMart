@@ -86,8 +86,12 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
 	                                                          BigDecimal minPrice, BigDecimal maxPrice,
 	                                                          String sortBy, String sortOrder, boolean inStock) {
 		if (current < 1 || size < 1 || size > 100) throw new BusinessException("页码须为正数，每页商品数须在 1 到 100 之间");
+		String requestedSort = StringUtils.hasText(sortBy) ? sortBy : null;
+		String sort = "price".equals(requestedSort) || "sales".equals(requestedSort)
+				|| "time".equals(requestedSort) || "created_at".equals(requestedSort) ? requestedSort : null;
+		boolean ascending = sort != null && "asc".equalsIgnoreCase(sortOrder);
 		var search = new ProductMapper.PromotionPriceSearch(StringUtils.hasText(keyword) ? keyword : null,
-				categoryId, minPrice, maxPrice, sortBy, "asc".equalsIgnoreCase(sortOrder), inStock, LocalDateTime.now(), false);
+				categoryId, minPrice, maxPrice, sort, ascending, inStock, LocalDateTime.now(), false);
 		return baseMapper.pageByPromotionPrice(search, current, size);
 	}
 
@@ -97,8 +101,9 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
 		boolean isAsc = "asc".equalsIgnoreCase(sortOrder);
 
 		if (Objects.equals(role, UserRoleConstants.ROLE_USER)) {
-			// 用户端：支持按上架时间、销量、价格排序
-			switch (sortBy == null ? "" : sortBy) {
+			// 用户端：支持按上架时间、销量、价格排序；未指定排序时默认按销量降序
+			String sort = sortBy == null ? "" : sortBy;
+			switch (sort) {
 				case "sales":
 					wrapper.orderBy(true, isAsc, Product::getSales);
 					break;
@@ -106,9 +111,12 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
 					wrapper.orderBy(true, isAsc, Product::getPrice);
 					break;
 				case "time":
+				case "created_at":
+					wrapper.orderBy(true, isAsc, Product::getCreatedAt);
+					break;
 				default:
-					// 默认按上架时间
-					wrapper.orderBy(true, isAsc, Product::getUpdatedAt);
+					wrapper.orderByDesc(Product::getSales);
+					isAsc = false;
 					break;
 			}
 		} else {

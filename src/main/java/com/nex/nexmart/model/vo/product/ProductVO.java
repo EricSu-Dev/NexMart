@@ -29,6 +29,8 @@ public class ProductVO {
     private LocalDateTime createdAt;
 	private Integer hasSpec;
 	private Integer sales;
+	private Double avgRating;      // 首页推荐带出的站内平均评分
+	private Long reviewCount;      // 首页推荐带出的评价条数
 	private List<ProductSpecVO>  productSpecList;
 
 	private String promotionName;       // 活动名，null表示无活动

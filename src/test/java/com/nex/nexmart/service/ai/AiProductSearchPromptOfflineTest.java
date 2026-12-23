@@ -63,7 +63,7 @@ class AiProductSearchPromptOfflineTest {
 		assertFalse(missing.contains("新鲜水果"));
 		assertFalse(missing.contains("数码电子"));
 		assertFalse(missing.contains("食品零食"));
-		assertFalse(missing.contains("苹果手机"));
+		assertTrue(missing.contains("“想买个苹果手机” → {\"keyword\":\"iPhone\"}"));
 		assertFalse(Pattern.compile("\"categoryId\":\\d").matcher(missing).find());
 		assertTrue(missing.contains("“我想吃菠萝” → {\"keyword\":\"菠萝\"}"));
 	}
@@ -255,19 +255,20 @@ class AiProductSearchPromptOfflineTest {
 	}
 
 	@Test
-	void appleTabletAliasIsNotAppliedWhenDigitalCategoryIsAbsent() throws Exception {
+	void appleTabletAliasKeepsKeywordWhenDigitalCategoryIsAbsentWithoutGuessingId() throws Exception {
 		var categories = Map.of(9L, "新鲜水果");
 		String prompt = AiProductSearchService.buildPrompt(categories);
-		assertFalse(prompt.contains("苹果平板"));
-		assertFalse(prompt.contains("iPad"));
-		assertFalse(prompt.contains("“想买苹果平板”"));
+		assertTrue(prompt.contains("“想买苹果平板” → {\"keyword\":\"iPad\"}"));
+		assertFalse(prompt.contains("“想买苹果平板” → {\"keyword\":\"iPad\",\"categoryId\""));
 		assertFalse(prompt.contains("\"categoryId\":1"));
-		assertFalse(prompt.contains("“想买个苹果手机”"));
+		assertFalse(prompt.contains("\"keyword\":\"iPad\",\"categoryId\""));
+		assertFalse(prompt.contains("\"keyword\":\"iPhone\",\"categoryId\""));
 		try (var peer = new StructuredOutputPeer("{\"keyword\":\"苹果平板\"}")) {
 			var service = service(peer.client(), categories);
 			var result = service.interpret("苹果平板", null);
-			assertEquals("苹果平板", result.filters().keyword());
+			assertEquals("iPad", result.filters().keyword());
 			assertNull(result.filters().categoryId());
+			assertNull(result.categoryName());
 		}
 	}
 
@@ -275,7 +276,7 @@ class AiProductSearchPromptOfflineTest {
 	void synonymAndFollowUpExamplesAppearOnlyWhenTheirCategoriesExist() throws Exception {
 		String prompt = AiProductSearchService.buildPrompt(CATEGORIES);
 		assertTrue(prompt.contains("“凤梨”可写“菠萝”"));
-		assertTrue(prompt.contains("“想吃凤梨” → {\"keyword\":\"菠萝\"}"));
+		assertTrue(prompt.contains("“想吃凤梨” → {\"keyword\":\"菠萝\",\"categoryId\":9}"));
 		assertTrue(prompt.contains("“换成酸奶”（已有条件 {\"categoryId\":9}） → {\"keyword\":\"酸奶\",\"categoryId\":null}"));
 		try (var peer = new StructuredOutputPeer("{\"keyword\":\"菠萝\"}")) {
 			var service = service(peer.client(), CATEGORIES);
@@ -421,7 +422,8 @@ class AiProductSearchPromptOfflineTest {
 			assertTrue(system.contains("\"keyword\":\"菠萝\",\"categoryId\":777"));
 			String user = userInput(peer.requests.getFirst());
 			assertTrue(user.contains("\"777\":\"新鲜水果\""));
-			assertFalse(system.contains("\"keyword\":\"iPhone\""));
+			assertFalse(system.contains("\"keyword\":\"iPhone\",\"categoryId\""));
+			assertTrue(system.contains("“想买个苹果手机” → {\"keyword\":\"iPhone\"}"));
 		}
 		try (var peer = new StructuredOutputPeer("{\"categoryId\":777}", "{\"keyword\":\"菠萝\"}")) {
 			var service = service(peer.client(), Map.of(3L, "手机"));

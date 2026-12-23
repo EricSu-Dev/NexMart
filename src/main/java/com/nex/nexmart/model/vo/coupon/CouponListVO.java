@@ -17,6 +17,7 @@ public class CouponListVO {
 	private BigDecimal discountAmount;
 	private BigDecimal discountRate;
 	private Integer scope;
+	private Long scopeId;
 	private String scopeDesc;
 	private String scopeName;
 	private Integer validDays;

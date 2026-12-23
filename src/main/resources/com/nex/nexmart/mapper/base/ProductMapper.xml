@@ -101,7 +101,8 @@
         <choose>
             <when test='search.sortBy == "price"'>COALESCE(prices.discounted_price, p.price)</when>
             <when test='search.sortBy == "sales"'>p.sales</when>
-            <otherwise>p.updated_at</otherwise>
+            <when test='search.sortBy == "time" or search.sortBy == "created_at"'>p.created_at</when>
+            <otherwise>p.sales</otherwise>
         </choose>
         <choose>
             <when test="search.ascending">ASC</when>
