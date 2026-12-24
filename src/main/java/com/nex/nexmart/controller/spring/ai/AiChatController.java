@@ -62,7 +62,7 @@ public class AiChatController {
 	private final AiHandoffService aiHandoffService;
 	private final AiHomeRecommendationService aiHomeRecommendationService;
 	private final AiProductSearchService aiProductSearchService;
-	private final AiReviewDraftService aiReviewDraftService;
+	private final AiReviewDraftService aiReviewPolishService;
 	private final AiReviewSummaryService aiReviewSummaryService;
 	private final AiMessageService aiMessageService;
 	private final AiChatPersistenceService aiChatPersistence;
@@ -165,15 +165,15 @@ public class AiChatController {
 		return Result.success(aiReviewSummaryService.summarize(productId));
 	}
 
-	@PostMapping("/review-draft")
+	@PostMapping("/review-polish")
 	@PreAuthorize("hasRole('USER')")
-	@Operation(summary = "根据商品评分生成评价草稿")
-	public Result<AiReviewDraftService.Draft> reviewDraft(@Valid @RequestBody ReviewDraftRequest request,
+	@Operation(summary = "润色用户已写的评价正文")
+	public Result<AiReviewDraftService.Draft> reviewPolish(@Valid @RequestBody ReviewPolishRequest request,
 	                                                     @AuthenticationPrincipal SecurityUserDetails userDetails) {
 		Long userId = userDetails.getUser().getId();
-		checkRateLimit("NexMart:ai:review-draft:rate:" + userId);
-		return Result.success(aiReviewDraftService.generate(userId, request.orderItemId(), request.productId(),
-				request.rating().intValueExact()));
+		checkRateLimit("NexMart:ai:review-polish:rate:" + userId);
+		return Result.success(aiReviewPolishService.polish(userId, request.orderItemId(), request.productId(),
+				request.rating().intValueExact(), request.content()));
 	}
 
 	@PostMapping("/checkout-coupon-advice")
@@ -211,8 +211,9 @@ public class AiChatController {
 			}
 		}
 	}
-	public record ReviewDraftRequest(@NotNull @Positive Long orderItemId, @NotNull @Positive Long productId,
-	                                 @NotNull @Min(1) @Max(5) @Digits(integer = 1, fraction = 0) BigDecimal rating) {}
+	public record ReviewPolishRequest(@NotNull @Positive Long orderItemId, @NotNull @Positive Long productId,
+	                                  @NotNull @Min(1) @Max(5) @Digits(integer = 1, fraction = 0) BigDecimal rating,
+	                                  @NotBlank @Size(min = 4, max = 500) String content) {}
 	public record SessionTitleRequest(@NotBlank @Size(max = AiChatPersistenceService.MAX_TITLE_LENGTH) String title) {}
 
 	@ExceptionHandler(ResponseStatusException.class)
